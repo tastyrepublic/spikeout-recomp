@@ -171,6 +171,7 @@ public:
     void set_switch_cover(const std::string& text);
 
     bool is_open() const { return open_; }
+    bool capturing() const { return static_cast<bool>(capture_); }
     void open(MenuPage root);
     void close();
     void push(MenuPage page); // a sub-page

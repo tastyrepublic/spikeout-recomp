@@ -44,6 +44,23 @@ constexpr bool valid_pad_input(int code) {
     return (code >= 0 && code <= SDL_GAMEPAD_BUTTON_COUNT) || (code >= kPadAxis && code < kPadAxis + SDL_GAMEPAD_AXIS_COUNT * 2);
 }
 
+constexpr bool menu_navigation_button(SDL_GamepadButton button) {
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+    case SDL_GAMEPAD_BUTTON_EAST:
+    case SDL_GAMEPAD_BUTTON_NORTH:
+    case SDL_GAMEPAD_BUTTON_BACK:
+    case SDL_GAMEPAD_BUTTON_START:
+    case SDL_GAMEPAD_BUTTON_GUIDE:
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD:
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return true;
+    default: return false;
+    }
+}
+
 struct Settings {
     // Display
     int render_scale = 0;  // the 3D's size: 0 Auto (fits the window), else 1-6 times the arcade's 384 lines
@@ -102,6 +119,7 @@ struct Settings {
     }};
     // Their pads' buttons (pad_input codes, 0: none; the left stick also moves unless an action has one of its axes)
     std::array<std::array<int, kActions>, 2> pad_buttons{{kDefaultPad, kDefaultPad}};
+    int pad_menu_button = 0; // 0: original shortcuts; otherwise an SDL gamepad button code
     // Which pad each player has (SDL's GUID as text; empty or not connected: the first connected not taken)
     std::array<std::string, 2> pads;
     static Settings defaults() { return {}; }
@@ -202,6 +220,16 @@ inline Settings load_settings(const std::string& path) {
                 if (valid_pad_input(code)) s.pad_buttons[p][a] = code;
             }
     }
+    if (auto it = v.find("pad_menu_button"); it != v.end()) {
+        const auto& text = it->second;
+        char* end = nullptr;
+        const long code = std::strtol(text.c_str(), &end, 10);
+        const auto& actions = s.pad_buttons[0];
+        if (end != text.c_str() && *end == '\0' && code > 0 && code <= SDL_GAMEPAD_BUTTON_COUNT &&
+            !menu_navigation_button(static_cast<SDL_GamepadButton>(code - 1)) &&
+            std::find(actions.begin(), actions.end(), code) == actions.end())
+            s.pad_menu_button = static_cast<int>(code);
+    }
     return s;
 }
 
@@ -247,6 +275,7 @@ inline std::string settings_text(const Settings& s) {
         for (std::size_t a = 0; a < kActions; ++a)
             o << "p" << p + 1 << "_pad_" << kActionKeys[a] << " = " << s.pad_buttons[p][a] << "\n";
     }
+    if (s.pad_menu_button) o << "pad_menu_button = " << s.pad_menu_button << "\n";
     return o.str();
 }
 

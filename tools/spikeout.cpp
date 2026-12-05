@@ -4588,6 +4588,7 @@ int main(int argc, char** argv) {
     // with --boards 2 or several pads on one computer later). The device at the top picks whose buttons the rows
     // show and set: the keyboard or a connected pad (choosing a pad makes it the player's). Both always play.
     SDL_JoystickID controls_device = 0; // (0: the keyboard)
+    SDL_JoystickID menu_button_held_by = 0;
     auto device_pad = [&]() -> SDL_Gamepad* {
         for (SDL_Gamepad* pad : gamepads)
             if (SDL_GetGamepadID(pad) == controls_device) return pad;
@@ -4655,6 +4656,10 @@ int main(int argc, char** argv) {
                                           code = tools::pad_axis(static_cast<SDL_GamepadAxis>(e.gaxis.axis), e.gaxis.value > 0);
                                       }
                                       if (code == 0) return false;
+                                      if (code == settings.pad_menu_button) {
+                                          shared.say("BUTTON OPENS THE MENU");
+                                          return false;
+                                      }
                                       settings.pad_buttons[player][a] = code;
                                       changed();
                                       return true;
@@ -4667,8 +4672,47 @@ int main(int argc, char** argv) {
                      changed();
                  }});
         }
+        p.items.push_back({"Open / close settings menu",
+                           "Choose a controller button. Delete or Y clears the custom button.",
+                           [&] {
+                               return settings.pad_menu_button ? pad_input_name(settings.pad_menu_button, player_pads()[0])
+                                                               : std::string("Original shortcuts");
+                           },
+                           {}, [&] {
+                               SDL_Gamepad* pad = player_pads()[0];
+                               if (!pad) {
+                                   shared.say("CONNECT A CONTROLLER FIRST");
+                                   return;
+                               }
+                               const SDL_JoystickID id = SDL_GetGamepadID(pad);
+                               menu.capture("Press a controller button (B or Esc: cancel)", [&, id](const SDL_Event& e) {
+                                   if (e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.gbutton.which != id) return false;
+                                   const auto button = static_cast<SDL_GamepadButton>(e.gbutton.button);
+                                   if (button == SDL_GAMEPAD_BUTTON_EAST) return true;
+                                   const int code = tools::pad_button(button);
+                                   const auto& actions = settings.pad_buttons[0];
+                                   if (tools::menu_navigation_button(button) || button == SDL_GAMEPAD_BUTTON_GUIDE ||
+                                       button == SDL_GAMEPAD_BUTTON_TOUCHPAD ||
+                                       std::find(actions.begin(), actions.end(), code) != actions.end()) {
+                                       shared.say("BUTTON ALREADY USED");
+                                       return false;
+                                   }
+                                   settings.pad_menu_button = code;
+                                   menu_button_held_by = id; // wait for release before this press can toggle the menu
+                                   changed();
+                                   return true;
+                               });
+                           }, false, [&] {
+                               settings.pad_menu_button = 0;
+                               menu_button_held_by = 0;
+                               changed();
+                           }});
         p.items.push_back({"Reset to defaults", "This device's buttons as they were.", {}, {}, [&, player] {
-                               if (device_pad()) settings.pad_buttons[player] = tools::Settings::defaults().pad_buttons[player];
+                               if (device_pad()) {
+                                   settings.pad_buttons[player] = tools::Settings::defaults().pad_buttons[player];
+                                   settings.pad_menu_button = 0;
+                                   menu_button_held_by = 0;
+                               }
                                else settings.keys[player] = tools::Settings::defaults().keys[player];
                                changed();
                                menu.refresh();
@@ -6343,6 +6387,9 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_JOYSTICK_ADDED) tools::pads::make_generic_layouts(); // (no layout: SDL then offers it as a gamepad)
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) add_pad(e.gdevice.which);
             if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+#ifdef SPIKEOUT_GPU
+                if (e.gdevice.which == menu_button_held_by) menu_button_held_by = 0;
+#endif
                 for (auto it = gamepads.begin(); it != gamepads.end(); ++it)
                     if (SDL_GetGamepadID(*it) == e.gdevice.which) {
                         SDL_CloseGamepad(*it);
@@ -6381,6 +6428,24 @@ int main(int argc, char** argv) {
                     break;
                 }
                 default: break;
+                }
+            }
+            if (menu_ready && settings.pad_menu_button &&
+                (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+                tools::pad_button(static_cast<SDL_GamepadButton>(e.gbutton.button)) == settings.pad_menu_button) {
+                const SDL_JoystickID id = e.gbutton.which;
+                if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && id == menu_button_held_by) {
+                    menu_button_held_by = 0;
+                    continue;
+                }
+                if (SDL_Gamepad* pad = player_pads()[0]; pad && SDL_GetGamepadID(pad) == id) {
+                    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP || menu_button_held_by == id) continue;
+                    if (!menu.capturing()) {
+                        menu_button_held_by = id;
+                        if (menu.is_open()) menu.close();
+                        else open_menu();
+                        continue;
+                    }
                 }
             }
             if (menu_ready && menu.handle_event(e)) continue;
