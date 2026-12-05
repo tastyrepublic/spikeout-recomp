@@ -3015,6 +3015,12 @@ int main(int argc, char** argv) {
     // never offered (tests).
     net::install::Download update_download;
     enum class UpdateExit { none, restart, go_back } update_exit = UpdateExit::none;
+    bool prepare_again = false;
+#ifdef SPIKEOUT_JIT
+    const bool can_prepare_again = install_place.has_value();
+#else
+    const bool can_prepare_again = false;
+#endif
     const bool update_install_off = [] {
         const char* e = std::getenv("SPIKEOUT_UPDATE_INSTALL");
         return e && e[0] == '0';
@@ -6118,6 +6124,17 @@ int main(int argc, char** argv) {
         p.items.push_back({"Controls", "Your keys or pad buttons.", {}, {}, [&] { menu.push(controls_page(0)); }});
         if (!(netgame && netgame->running)) // (not in a network game: the same for everyone)
             p.items.push_back({"Game", "Reset, the arcade's test menu, a service credit.", {}, {}, [&] { menu.push(game_page()); }});
+        p.items.push_back({"Prepare game again",
+#ifdef SPIKEOUT_JIT
+                           "Closes the game, clears this ROM set's saved translation, and repeats the first-start preparation. The ROM set stays selected.",
+#else
+                           "Requires a build that prepares the game from your ROM set at first start.",
+#endif
+                           {}, {}, [&] {
+                               prepare_again = true;
+                               menu.close();
+                               running = false;
+                           }, !can_prepare_again});
         p.items.push_back({"Quit", "Saves the settings and closes the game.", {}, {}, [&] {
                                menu.close();
                                running = false;
@@ -7845,6 +7862,31 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(window);
     SDL_Quit();
     std::printf("spikeout: closed normally\n");
+    if (prepare_again && install_place) {
+        // The existing startup path repeats ROM validation and the first-start preparation.
+        // Remove only the current ROM's translation, after the game has stopped.
+#ifdef SPIKEOUT_JIT
+        if (!jit_cache_in_use.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(jit_cache_in_use, ec);
+            if (ec) {
+                std::fprintf(stderr, "game preparation: couldn't clear the translated game cache: %s\n", ec.message().c_str());
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Prepare game again",
+                                         "The translated game cache could not be cleared. The game was not prepared again.", nullptr);
+                return 1;
+            }
+            std::printf("game preparation: cleared the current ROM's translation; repeating the first-start preparation\n");
+        }
+#endif
+        start_went_well();
+        tools::report::end_log();
+        if (!net::install::start(install_place->program, pass_on)) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Prepare game again",
+                                     "The game could not restart. Open it again to prepare it from the same ROM set.", nullptr);
+            return 1;
+        }
+        return 0;
+    }
     // The in-game update: started again as the downloaded version (it waited for; any failure put back, and this
     // version started again saying so), or as the version before.
     if (install_place && update_exit == UpdateExit::restart && update_download.stage() == net::install::Download::Stage::ready) {
