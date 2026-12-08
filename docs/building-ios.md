@@ -39,7 +39,7 @@ artifact. By hand, on a Mac with Xcode:
 
 ```
 brew install glslang spirv-cross
-cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON
 cmake --build build-ios --config Release --target spikeout-interp -- CODE_SIGNING_ALLOWED=NO
 ```

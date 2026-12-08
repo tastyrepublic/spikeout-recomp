@@ -28,7 +28,7 @@
 		<integer>2</integer>
 	</array>
 	<key>MinimumOSVersion</key>
-	<string>16.0</string>
+	<string>16.4</string>
 	<!-- (a launch screen of its own, empty: without one iOS runs the app letterboxed at an old phone's size) -->
 	<key>UILaunchScreen</key>
 	<dict/>
