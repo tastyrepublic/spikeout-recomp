@@ -62,6 +62,13 @@
 	<!-- network play: other players on this network (LAN games), asked once -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Spikeout finds and joins network games with other players on this network.</string>
+	<!-- Bluetooth: SDL reads some controllers over it (the Steam Controller); the App Store asks every app whose code
+	     can use it for a reason (asked of the player only if such a controller is used) -->
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Spikeout uses Bluetooth to connect game controllers.</string>
+	<!-- (the camera: never used, SDL's left out of the build; the reason kept in case a library still mentions it) -->
+	<key>NSCameraUsageDescription</key>
+	<string>Spikeout does not use the camera.</string>
 	<!-- (TestFlight's export question answered here: no encryption beyond the system's) -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

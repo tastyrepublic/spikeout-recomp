@@ -30,6 +30,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # (an archive for TestFlight holds the app alone, under Products/Applications: every library left out of it,
     # the app put back in, spikeout-interp below; else Xcode makes a "generic" archive it won't upload)
     set(CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL YES)
+    # (a dSYM in the archive: TestFlight's crash reports name the functions)
+    set(CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym")
+    set(CMAKE_XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS YES)
 else()
     set(SPIKEOUT_IOS OFF)
 endif()
@@ -341,6 +344,10 @@ if(SPIKEOUT_FRONTEND OR SPIKEOUT_GPU)
         set(SDL_STATIC ON CACHE BOOL "" FORCE)
         set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
         set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        if(SPIKEOUT_IOS)
+            # (the game never uses a camera: without SDL's, the App Store doesn't ask the iPad app why it would)
+            set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+        endif()
         FetchContent_Declare(SDL3
             GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
             GIT_TAG release-3.4.16
