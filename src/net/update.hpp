@@ -72,7 +72,7 @@ private:
     };
     static void run(std::shared_ptr<State> state, std::string current, std::string url);
     std::shared_ptr<State> state_ = std::make_shared<State>();
-    bool started_ = false;
+    [[maybe_unused]] bool started_ = false; // (a build without libcurl never asks: unused there)
 };
 
 } // namespace net
