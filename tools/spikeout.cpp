@@ -4613,6 +4613,7 @@ int main(int argc, char** argv) {
                                changed();
                                set_up_3d();
                            }});
+        if (!kTouchDevice) // (none on iOS: too much for a tablet, Settings::antialiasing)
         p.items.push_back({"Antialiasing",
                            "Smooths jagged edges: the 3D drawn 2, 3 or 4 times as large again each way and averaged "
                            "down. Cleaner, but 4, 9 or 16 times the work.",
@@ -4632,6 +4633,7 @@ int main(int argc, char** argv) {
                                changed();
                                set_up_3d();
                            }});
+        if (!kTouchDevice) // (iOS: always the GPU, Settings::gpu_3d)
         p.items.push_back({"3D renderer",
                            "Which part of your computer draws the 3D: the graphics card (GPU), or the processor "
                            "(CPU, the reference the GPU is checked against).",
@@ -4855,6 +4857,16 @@ int main(int argc, char** argv) {
                                },
                                [&](int d) {
                                    settings.touch_controls = (settings.touch_controls + d + 3) % 3;
+                                   changed();
+                                   menu.refresh();
+                               }});
+        if (player == 0)
+            p.items.push_back({"Touch stick",
+                               "Floating: the stick goes wherever your left thumb comes down, and follows it. Fixed: it "
+                               "stays where it's drawn, at the bottom left.",
+                               [&] { return std::string(settings.touch_stick_fixed ? "Fixed" : "Floating"); },
+                               [&](int) {
+                                   settings.touch_stick_fixed = !settings.touch_stick_fixed;
                                    changed();
                                    menu.refresh();
                                }});
@@ -7066,6 +7078,7 @@ int main(int argc, char** argv) {
                 safe_px = {static_cast<float>(safe.x) * density, static_cast<float>(safe.y) * density,
                            static_cast<float>(safe.w) * density, static_cast<float>(safe.h) * density};
             touch.layout(static_cast<float>(pw), static_cast<float>(ph), safe_px);
+            touch.set_fixed_stick(settings.touch_stick_fixed);
             touch_held = set && !menu.is_open() ? touch.held() : std::array<bool, tools::kActions>{};
             std::vector<ui::TouchDisc> discs;
             if (any && !menu.is_open())

@@ -247,6 +247,7 @@ private:
     // A finger on a touch screen: down, dragged past a tap (scrolling the page), where it was and where it went down
     // (in points).
     bool touch_down_ = false, touch_dragging_ = false;
+    bool press_touch_ = false; // (the last press a finger's: a value row's click by where on the value, not "up")
     float touch_y_ = 0, touch_start_y_ = 0;
     std::function<bool(const SDL_Event&)> capture_;
     std::string capture_prompt_;

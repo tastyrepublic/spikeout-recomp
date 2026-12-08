@@ -77,7 +77,12 @@ constexpr bool menu_navigation_button(SDL_GamepadButton button) {
 
 struct Settings {
     // Display
+#ifdef SPIKEOUT_IOS
+    // (2x on iOS, the owner, 2026-12-08: Auto drew as large as the screen's pixels, 5-6x on an iPad, ~9 times 2x's work)
+    int render_scale = 2;
+#else
     int render_scale = 0;  // the 3D's size: 0 Auto (fits the window), else 1-6 times the arcade's 384 lines
+#endif
     // Picture shape: 0 the arcade's (496 x 384), 1 the window's, 2 16:10, 3 16:9,
     // 4 21:9 (widescreen: the gameplay's 3D wider, the 2D in the middle)
     int picture_shape = 0;
@@ -101,6 +106,9 @@ struct Settings {
 #else
     int touch_controls = 2;
 #endif
+    // The touch stick: floating (its base where the left thumb goes down, following it past its edge) or fixed in its
+    // drawn place (the owner, 2026-12-08)
+    bool touch_stick_fixed = false;
     bool show_net = true;  // a network game's seats (players, their connection) under it
     bool check_updates = true; // at each start, ask GitHub whether a newer version is out (src/net/update.hpp)
     bool detailed_log = false; // the network and timing lines in spikeout.log too (SPIKEOUT_NET_DEBUG), from the next start
@@ -255,6 +263,10 @@ inline Settings load_settings(const std::string& path) {
     get("render_scale", s.render_scale, 0, 6);
     get("picture_shape", s.picture_shape, 0, 4);
     get("antialiasing", s.antialiasing, 1, 4);
+#ifdef SPIKEOUT_IOS
+    s.antialiasing = 1; // (no antialiasing on iOS, the owner, 2026-12-08: too much for a tablet; not in the menu there)
+    s.gpu_3d = true;    // (and the 3D always on the GPU: the CPU's, the reference, far too slow there; not in the menu)
+#endif
     get_bool("quads", s.quads);
     get_bool("hud_corners", s.hud_corners);
     get_bool("smooth_motion", s.smooth_motion);
@@ -267,6 +279,7 @@ inline Settings load_settings(const std::string& path) {
     get_bool("window_maximized", s.window_maximized);
     get_bool("show_fps", s.show_fps);
     get("touch_controls", s.touch_controls, 0, 2);
+    get_bool("touch_stick_fixed", s.touch_stick_fixed);
     get_bool("show_net", s.show_net);
     get_bool("check_updates", s.check_updates);
     get_bool("detailed_log", s.detailed_log);
@@ -338,6 +351,7 @@ inline std::string settings_text(const Settings& s) {
     o << "window_maximized = " << (s.window_maximized ? 1 : 0) << "\n";
     o << "show_fps = " << (s.show_fps ? 1 : 0) << "\n";
     o << "touch_controls = " << s.touch_controls << "\n";
+    o << "touch_stick_fixed = " << (s.touch_stick_fixed ? 1 : 0) << "\n";
     o << "show_net = " << (s.show_net ? 1 : 0) << "\n";
     o << "check_updates = " << (s.check_updates ? 1 : 0) << "\n";
     o << "detailed_log = " << (s.detailed_log ? 1 : 0) << "\n";

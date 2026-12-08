@@ -156,7 +156,17 @@ struct MenuListener : Rml::EventListener {
         if (ev.GetId() == Rml::EventId::Click) {
             const Rml::Element* t = ev.GetTargetElement();
             if (it.activate) menu->activate();
-            else if (it.change) menu->click_change(t && t->IsClassSet("back") ? -1 : +1); // the "<": down
+            else if (it.change && menu->press_touch_) {
+                // (a finger: the value's left half down, its right half up; the rest of the row only picks it. A tap on
+                // the row was "up" as a mouse's click is, wherever it was: the owner's iPad, 2026-12-08)
+                Rml::Element* v = ev.GetTargetElement();
+                while (v && !v->IsClassSet("value")) v = v->GetParentNode();
+                if (!v) return;
+                const float x0 = v->GetAbsoluteOffset(Rml::BoxArea::Border).x;
+                const float w = v->GetBox().GetSize(Rml::BoxArea::Border).x;
+                menu->click_change(ev.GetParameter<float>("mouse_x", x0) < x0 + w / 2 ? -1 : +1);
+            } else if (it.change)
+                menu->click_change(t && t->IsClassSet("back") ? -1 : +1); // the "<": down
         }
     }
 };
@@ -1230,6 +1240,7 @@ bool Menu::handle_event(const SDL_Event& e) {
         return true;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        press_touch_ = e.button.which == SDL_TOUCH_MOUSEID;
         if (e.button.which == SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) {
             touch_down_ = true, touch_dragging_ = false, touch_y_ = touch_start_y_ = e.button.y;
             const float d = SDL_GetWindowPixelDensity(impl_->window);
@@ -1244,6 +1255,9 @@ bool Menu::handle_event(const SDL_Event& e) {
             if (touch_dragging_) impl_->ctx->ProcessMouseMove(-1, -1, 0); // (a drag, not a tap: released off every row)
         }
         if (e.button.button == SDL_BUTTON_LEFT) impl_->ctx->ProcessMouseButtonUp(0, 0);
+        // (a finger lifted: no pointer stays behind. Left where the tap was, it was over a row of the page the tap
+        // opened, selecting it: the owner, 2026-12-08, "always the same row position as the last click")
+        if (e.button.which == SDL_TOUCH_MOUSEID) impl_->ctx->ProcessMouseMove(-1, -1, 0);
         return true;
     case SDL_EVENT_MOUSE_WHEEL:
         if (e.wheel.y != 0) move(e.wheel.y > 0 ? -1 : +1);

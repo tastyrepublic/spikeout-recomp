@@ -82,7 +82,10 @@ public:
             else if (const int b = button_at(x, y); b >= 0) f.on = b;
             else if (within(small_[0], x, y, 1.4f)) f.on = kOnCoin;
             else if (within(small_[1], x, y, 1.4f)) f.on = kOnStart;
-            else if (x < w_ * 0.5f) f.on = kOnStick, f.ox = x, f.oy = y, f.x = x, f.y = y;
+            else if (x < w_ * 0.5f) { // (the stick: its base where the thumb went down, or (fixed) where it's drawn)
+                f.on = kOnStick, f.x = x, f.y = y;
+                f.ox = fixed_ ? rest_x() : x, f.oy = fixed_ ? rest_y() : y;
+            }
             else return false;
             fingers_[id] = f;
             return true;
@@ -92,9 +95,10 @@ public:
         Finger& f = it->second;
         if (f.on == kOnStick) {
             f.x = x, f.y = y;
-            // (dragged past the base's edge: the base follows, so turning back acts at once)
+            // (dragged past the base's edge: a floating base follows, so turning back acts at once; a fixed one stays,
+            // the stick held over at full tilt)
             const float dx = x - f.ox, dy = y - f.oy, d = std::hypot(dx, dy);
-            if (d > stick_r_) f.ox = x - dx / d * stick_r_, f.oy = y - dy / d * stick_r_;
+            if (!fixed_ && d > stick_r_) f.ox = x - dx / d * stick_r_, f.oy = y - dy / d * stick_r_;
         } else if (f.on >= 0) {
             // (a finger slid from one button to the next presses that one, as a hand along a panel)
             if (const int b = button_at(x, y); b >= 0) f.on = b;
@@ -162,14 +166,16 @@ public:
                     break;
                 }
             if (!held) {
-                const float x = 60 * dp_ + stick_r_, y = h_ - 60 * dp_ - stick_r_;
-                v.push_back({x, y, stick_r_, kStickBase, "", false});
-                v.push_back({x, y, knob_r_, kStickKnob, "", false});
+                v.push_back({rest_x(), rest_y(), stick_r_, kStickBase, "", false});
+                v.push_back({rest_x(), rest_y(), knob_r_, kStickKnob, "", false});
             }
         }
         v.push_back(p);
         return v;
     }
+
+    // The stick fixed in its drawn place (Settings::touch_stick_fixed), or floating.
+    void set_fixed_stick(bool fixed) { fixed_ = fixed; }
 
     // Whether the set is shown: the setting, and (Auto) whether a controller is connected.
     static bool shown(int setting, bool controller) { return setting == 1 || (setting == 0 && !controller); }
@@ -197,7 +203,12 @@ private:
         return best;
     }
 
+    // (the stick's place at rest, where the left thumb usually is; a fixed stick's always)
+    float rest_x() const { return 60 * dp_ + stick_r_; }
+    float rest_y() const { return h_ - 60 * dp_ - stick_r_; }
+
     float w_ = 1, h_ = 1, dp_ = 1, stick_r_ = 1, knob_r_ = 1;
+    bool fixed_ = false;
     std::array<Disc, 4> buttons_{};
     std::array<Disc, 2> small_{};
     Disc pause_{};
