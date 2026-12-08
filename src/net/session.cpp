@@ -2195,11 +2195,12 @@ struct Session::Impl {
             break;
         case kWantBoard: { // (one board a PC: our own board's state at the end of a frame, for the asker's shadow of it)
             const uint64_t frame = r.u64();
+            const bool whole = r.u8() != 0;
             if (!r.ok() || from >= seats) break;
             uint64_t& last = peers[from].board_wanted_last;
             if (last != ~0ull && frame <= last) break; // (its other copy: send_urgent)
             last = frame;
-            if (cb.board_wanted) cb.board_wanted(from, frame);
+            if (cb.board_wanted) cb.board_wanted(from, frame, whole);
             break;
         }
         case kStatus: { // (its machine and how it plays: the overlay's)
@@ -3452,12 +3453,12 @@ void Session::ask_fresh_state() {
     m.send_reliable(a, w.out);
 }
 
-void Session::want_board(uint8_t seat, uint64_t frame) {
+void Session::want_board(uint8_t seat, uint64_t frame, bool whole) {
     Impl& m = *impl_;
     std::lock_guard guard(m.lock);
     if (seat >= kMaxSeats || seat == m.my_seat || !m.peers[seat].present) return;
     Writer w;
-    w.u8(kWantBoard), w.u64(frame);
+    w.u8(kWantBoard), w.u64(frame), w.u8(whole ? 1 : 0);
     m.expect_board(seat, frame);
     // (as datagrams too: behind a backup's pieces in the reliable channel it came seconds late, the asked machine
     // already past the frame and standing for the asker's inputs meanwhile, 2026-11-23)

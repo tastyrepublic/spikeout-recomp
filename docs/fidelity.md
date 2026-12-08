@@ -329,7 +329,10 @@ chose 16:9's 93 pixels at most, then the whole width). Moved: the face, name,
 score and energy bar, SUPER ATTACK, the enemy's panel, the credits, a hit's
 points and combo, the K.O. count, the other players' panels and the radar
 (a 3D viewport of its own, 0x800000 at priority 3: its picture moved right,
-the G and S marks with it); off play, the bottom line's CREDIT(S) and the
+the G and S marks with it. Zoomed in its yellow frame (Start in play) it is
+a box of its own, not the whole screen: the box is moved, since moving only
+its picture cut the map off at the box's old place (issue 49, 2026-12-08;
+the plain radar's pictures the same, byte for byte); off play, the bottom line's CREDIT(S) and the
 copyright line ((C)SEGA, the years and the SEGA logo; the owner's request).
 Each row's pieces move whole to the side their middle is on (the copyright
 starts just left of the screen's middle); one about the middle stays

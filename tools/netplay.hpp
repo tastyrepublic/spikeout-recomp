@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -278,8 +279,13 @@ public:
             if (log_) log_(what);
             problem("comm-error-room", what, frame);
         };
-        cb.board_wanted = [this](uint8_t seat, uint64_t frame) {
-            board_trace("asked by seat " + std::to_string(seat + 1) + " for frame " + std::to_string(frame) + " (here " + std::to_string(frame_now_.load()) + ")");
+        cb.board_wanted = [this](uint8_t seat, uint64_t frame, bool whole) {
+            board_trace("asked by seat " + std::to_string(seat + 1) + " for frame " + std::to_string(frame) + " (here " + std::to_string(frame_now_.load()) + ")" +
+                        (whole ? ", whole" : ""));
+            if (whole) { // (it has no copy of this board to put a backup on: answered with the whole state, wanted_whole)
+                std::lock_guard guard(lock_);
+                whole_asked_.insert(seat);
+            }
             // (a frame this machine has passed already: told at once, from the backups' sender (with what was queued to it
             // before), not at the game thread's next frame end: that thread can stand waiting for the asker's inputs while
             // the asker stands waiting for this answer; the two stood 30 s, 2026-11-22, a player just seated 30+ frames
@@ -771,6 +777,12 @@ public:
     }
     // One board a PC: a board's state for a shadow said to be its backup of `frame` (send_board_after_backups): the
     // copy kept here of that board, once that backup is in (sent before it; a few seconds at most).
+    // Whether seat `seat` asked for this board's state whole (Session::want_board: no copy of it there): true once,
+    // as it's answered (net_frame::backup_or_whole).
+    bool take_whole_asked(uint8_t seat) {
+        std::lock_guard guard(lock_);
+        return whole_asked_.erase(seat) != 0;
+    }
     std::optional<backup::Copy> backup_at(uint8_t seat, uint64_t frame) {
         {
             std::lock_guard guard(lock_);
@@ -919,6 +931,7 @@ private:
     std::condition_variable changed_;
     std::optional<net::StartInfo> start_, resync_;
     std::vector<std::pair<uint8_t, uint64_t>> boards_wanted_, partings_;     // (seat, frame)
+    std::set<uint8_t> whole_asked_; // (seats that asked for this board's state whole: no copy of it there, Session::want_board)
     std::vector<std::pair<uint8_t, uint64_t>> asides_;                       // (seat, frame: stepped aside after it, take_asides)
     std::vector<std::pair<uint8_t, uint64_t>> boards_again_;                 // (seat, frame: rollback's, board_request_again)
     std::vector<std::pair<uint8_t, uint64_t>> late_requests_;                // (seat, frame: asked too late, take_late_requests)

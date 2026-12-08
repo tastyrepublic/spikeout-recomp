@@ -55,7 +55,7 @@
 namespace net {
 
 constexpr uint16_t kDiscoveryPort = 47326;
-constexpr uint8_t kProtocol = 15; // (15: the Widescreen HUD's marks in the states (a joiner's state another build's shape; 13 on main, 15 once merged with 13-14); 14: every input and reliable datagram carries the sender's clock and the newest of the other's with its arrival (one-way delays: the pace kept in step with the line, net/pace.hpp); 13: a seat taken from a frame its catching-up player won't reach moved later or cancelled (kPostpone, kRetaken), the room never waiting for it; 12: the reliable channel's window sized to the line (its rate times its round trip, 256 to 2048 pieces), the acknowledgement naming every piece of it; 11: the room through the internet or not, in its start (StartInfo::internet: rollback on every machine of an internet room); 10: a vanished player's last input held kDropHeld frames, then none; 2: spectators; 3: selective acknowledgements, the state's size, catch-up in the status; 4: acknowledgements over the whole window, a joiner's state in chunks from several players; 5: the link as the hardware does it (m3::CommBoardOptions::cut_through): the cabinets run level, so games and their states aren't another build's; 6: a slow joiner watching, its seat kept (Status::watching), never taken anyway; 7: a slow player stepping aside to watch, its seat kept (kAside); 8: the room timing plan (kPlan; round trips and rollback room in kStatus); 9: a parting says its inputs end at its frame, kParting)
+constexpr uint8_t kProtocol = 16; // (16: a board's state asked for whole by a machine with no copy of it (kWantBoard's flag); 15: the Widescreen HUD's marks in the states (a joiner's state another build's shape; 13 on main, 15 once merged with 13-14); 14: every input and reliable datagram carries the sender's clock and the newest of the other's with its arrival (one-way delays: the pace kept in step with the line, net/pace.hpp); 13: a seat taken from a frame its catching-up player won't reach moved later or cancelled (kPostpone, kRetaken), the room never waiting for it; 12: the reliable channel's window sized to the line (its rate times its round trip, 256 to 2048 pieces), the acknowledgement naming every piece of it; 11: the room through the internet or not, in its start (StartInfo::internet: rollback on every machine of an internet room); 10: a vanished player's last input held kDropHeld frames, then none; 2: spectators; 3: selective acknowledgements, the state's size, catch-up in the status; 4: acknowledgements over the whole window, a joiner's state in chunks from several players; 5: the link as the hardware does it (m3::CommBoardOptions::cut_through): the cabinets run level, so games and their states aren't another build's; 6: a slow joiner watching, its seat kept (Status::watching), never taken anyway; 7: a slow player stepping aside to watch, its seat kept (kAside); 8: the room timing plan (kPlan; round trips and rollback room in kStatus); 9: a parting says its inputs end at its frame, kParting)
 constexpr std::size_t kMaxSeats = 4;
 constexpr std::chrono::milliseconds kDropAfter{3000};
 // A player in a game going on, heard nothing from for this long, is let go (its cabinet idle from the furthest of
@@ -155,8 +155,9 @@ public:
         // (a seat's take cancelled before its frame (kRetaken to 0): open, its player watching, as before it asked)
         std::function<void(uint8_t seat)> untaken;
         // One board a PC: seat `seat` wants our own board's state at the end of `frame` (send_board), for its shadow
-        // of it; and a seat's board's state, as we asked (want_board).
-        std::function<void(uint8_t seat, uint64_t frame)> board_wanted;
+        // of it (`whole`: the asker has no copy of our board to put our backup on: the whole state, never "my backup");
+        // and a seat's board's state, as we asked (want_board).
+        std::function<void(uint8_t seat, uint64_t frame, bool whole)> board_wanted;
         std::function<void(uint8_t seat, uint64_t frame, std::vector<uint8_t> state)> board;
         // Seat `seat` is leaving after `frame`, its board's state at its end sent to all (Callbacks::board).
         // (`inputs_end`: its inputs end at `frame`, none from the next: held so at once, not waited for until its goodbye)
@@ -274,7 +275,9 @@ public:
     // authority again, as a machine out of step does (Callbacks::resync then), rather than keeping every input since
     // (docs/slow-players.md, step 4). Once at a time; nothing for the host or before the game has started.
     void ask_fresh_state();
-    void want_board(uint8_t seat, uint64_t frame);
+    // (`whole`: no copy of its board here to put its backup on (a player who joined in progress, its base still to come):
+    // its whole state asked for, not "my backup", which couldn't be loaded here: net-cases g6o/g6vlo, 2026-12-08)
+    void want_board(uint8_t seat, uint64_t frame, bool whole = false);
     void send_board(uint8_t seat, uint64_t frame, std::vector<uint8_t> state);
     // Leaving a game in progress: this machine's board's state at the end of `frame` will go to every other (send_board),
     // then the goodbye (leave), so that each runs its cabinet on whole from it (Callbacks::parting).

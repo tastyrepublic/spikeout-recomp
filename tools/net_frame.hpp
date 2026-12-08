@@ -377,7 +377,9 @@ inline std::pair<std::vector<uint8_t>, std::vector<uint8_t>> backup_or_whole(Net
     const auto views = net.session().seats();
     for (const uint8_t s : seats) {
         const bool open = s < views.size() && views[s].state == ::net::Session::SeatView::State::open;
-        (net.session().joining(s) || open ? whole : by_backup).push_back(s);
+        // (and one that asked for it whole: no copy of this board there to put the backup on, Session::want_board)
+        const bool asked_whole = net.take_whole_asked(s);
+        (net.session().joining(s) || open || asked_whole ? whole : by_backup).push_back(s);
     }
     return {by_backup, whole};
 }
@@ -1729,7 +1731,16 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
     // (a shadow from the other machine's real board, asked of it: docs/netplay.md)
     NetPlay* net = &u.net;
     const char* tag = u.tag;
-    s.ask_board = [net](std::size_t seat, uint64_t frame) { net->session().want_board(static_cast<uint8_t>(seat), frame); };
+    // (with no copy of that board here to put its machine's backup on (a player who joined in progress, its base still to
+    // come, or never made): its whole state asked for. Answered "my backup" it was refused here and the whole asked for
+    // with its next backup, the room standing ~4.7 s (net-cases g6o-p4 and g6vlo-p4, 2026-12-08))
+    s.ask_board = [net, tag](std::size_t seat, uint64_t frame) {
+        const bool whole = !net->keeper().frame(seat) || net->keeper().expecting(seat).has_value();
+        if (whole)
+            std::printf("%s: board %zu's state for frame %llu asked for whole: no copy of it here to put its backup on\n", tag, seat,
+                        static_cast<unsigned long long>(frame));
+        net->session().want_board(static_cast<uint8_t>(seat), frame, whole);
+    };
     s.ask_at = [net](std::size_t seat, uint64_t frame) { return net->ask_at(static_cast<uint8_t>(seat), frame); };
     s.seat_open = [net](std::size_t seat, uint64_t frame) { // (open, or a player joining it still catching up: nobody's cabinet yet, whose
         // machine can't answer for it: one handed back then, its shadow asked of the joiner, the room stood 30 s, 2026-11-22)

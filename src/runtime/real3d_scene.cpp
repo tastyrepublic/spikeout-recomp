@@ -357,11 +357,20 @@ void Real3dSceneBuilder::walk_viewports(uint32_t addr) {
             planes_[1] /= widen;
             planes_[5] /= widen;
         }
-        // Widescreen HUD (set_hud_viewport): the game's HUD viewport, its picture `hud_by_` pixels right.
+        // Widescreen HUD (set_hud_viewport): the game's HUD viewport, its picture `hud_by_` pixels right. Over the
+        // whole screen (the radar as usual, opened out above): the picture moved inside it. A box of its own (the
+        // radar zoomed in its frame, Start in play; issue 49): the box moved, or the picture would be cut off at
+        // the box's old place.
         if (hud_by_ > 0 && addr == hud_viewport_ && vp.priority == hud_priority_ && vp.width > 0) {
-            const float per = (vp.right - vp.left) / vp.width;
-            vp.left -= per * static_cast<float>(hud_by_);
-            vp.right -= per * static_cast<float>(hud_by_);
+            const float by = static_cast<float>(hud_by_);
+            if (vp.x <= 0 && vp.x + vp.width >= static_cast<float>(kScreenWidth) - 1.0f) {
+                const float per = (vp.right - vp.left) / vp.width;
+                vp.left -= per * by;
+                vp.right -= per * by;
+            } else {
+                vp.x += by;
+                vp.spot_x += by;
+            }
         }
         const size_t first_model = models_.size();
         attribs_ = {};
