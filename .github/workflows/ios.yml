@@ -78,7 +78,8 @@ jobs:
           xcodebuild -quiet -project build-ios/spikeout-recomp.xcodeproj -scheme spikeout-interp \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Spikeout.xcarchive" archive
-          ls "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications"
+          find "$RUNNER_TEMP/Spikeout.xcarchive" -maxdepth 4 -not -path '*/dSYMs/*' | head -40
+          test -d "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app"
           /usr/libexec/PlistBuddy -c Print "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Info.plist"
       - name: Upload to TestFlight
         if: env.SIGN == 'true'

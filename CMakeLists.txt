@@ -27,6 +27,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(SPIKEOUT_LOBBY OFF CACHE BOOL "" FORCE)
     set(SPIKEOUT_UPDATE_KEY "" CACHE STRING "" FORCE)
     set(SPIKEOUT_ROM_DIR "" CACHE PATH "" FORCE)
+    # (an archive for TestFlight holds the app alone, under Products/Applications: every library left out of it,
+    # the app put back in, spikeout-interp below; else Xcode makes a "generic" archive it won't upload)
+    set(CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL YES)
 else()
     set(SPIKEOUT_IOS OFF)
 endif()
@@ -652,7 +655,9 @@ if(SPIKEOUT_INTERP)
                 XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2" # (iPad only, for now)
                 XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET ${CMAKE_OSX_DEPLOYMENT_TARGET}
                 XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${SPIKEOUT_TEAM_ID}"
-                XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
+                XCODE_ATTRIBUTE_ENABLE_BITCODE NO
+                XCODE_ATTRIBUTE_SKIP_INSTALL NO
+                XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)")
             # (signed by hand for TestFlight (.github/workflows/ios.yml): the App Store profile's name, set on the app
             # alone: a profile given to every target on xcodebuild's command line is refused by the static libraries)
             set(SPIKEOUT_IOS_PROFILE "" CACHE STRING "The App Store provisioning profile's name (empty: Xcode's automatic signing)")
