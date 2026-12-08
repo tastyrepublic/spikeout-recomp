@@ -124,6 +124,13 @@
 #ifdef SPIKEOUT_JIT
 #include "jit/jit.hpp" // (spikeout-jit: the game translated from the ROM set at the first start, LLVM)
 #endif
+#ifdef SPIKEOUT_INTERP
+#include "interp/interp.hpp" // (spikeout-interp, the iPad's: the game run from the ROM set by the interpreter, no JIT)
+#endif
+#include "touch_controls.hpp" // (a touch screen's buttons: the iPad's)
+#ifdef SPIKEOUT_IOS
+#include "ios_files.hpp" // (the Files app's picker for the ROM set)
+#endif
 #ifdef SPIKEOUT_GPU
 #include "gpu/present.hpp"
 #include "gpu/real3d_gpu.hpp"
@@ -170,6 +177,11 @@ namespace {
 
 constexpr int kWidth = m3::TilegenRenderer::kWidth, kHeight = m3::TilegenRenderer::kHeight;
 constexpr std::size_t kMaxBoards = 4;
+#ifdef SPIKEOUT_IOS
+constexpr bool kTouchDevice = true; // (a touch screen first: the menu's button always drawn)
+#else
+constexpr bool kTouchDevice = false;
+#endif
 constexpr uint32_t kTurnLines = 8; // display lines a linked board runs before passing the turn on
 
 // The calling thread's name, for debuggers, crash dumps and per-thread measurements (Windows 10 1607 and later:
@@ -737,8 +749,9 @@ std::string pad_input_name(int code, SDL_Gamepad* pad) {
 // Each cabinet's bytes worked out first, then each stored once: the game thread reads them at its frame's start, with
 // no lock (issue 7, 2026-11-18: they were set to 0xFF, nothing held, and then to the buttons held; a frame starting in
 // between saw every button let go for that frame, a charge fired early a level lower: c2 as c1, c4 as c3).
+// (`touch`: the touch screen's buttons held, player 1's)
 void read_inputs(Shared& shared, std::size_t focus, const tools::Settings& settings, const std::array<SDL_Gamepad*, 2>& pads,
-                 bool test, bool service) {
+                 bool test, bool service, const std::array<bool, tools::kActions>& touch = {}) {
     const bool* k = SDL_GetKeyboardState(nullptr);
     using Bytes = Screen::InputBytes;
     std::array<Bytes, kMaxBoards> bytes{};
@@ -746,7 +759,7 @@ void read_inputs(Shared& shared, std::size_t focus, const tools::Settings& setti
         const auto held = pad_actions(pads[player], settings.pad_buttons[player]);
         for (std::size_t a = 0; a < tools::kActions; ++a) {
             const int key = settings.keys[player][a];
-            if (!(held[a] || (key > 0 && k[key]))) continue;
+            if (!(held[a] || (key > 0 && k[key]) || (player == 0 && touch[a]))) continue;
             if (kActionBits[a].bank0) s.bank0 = static_cast<uint8_t>(s.bank0 & ~(1u << kActionBits[a].bit));
             else s.controls = static_cast<uint8_t>(s.controls & ~(1u << kActionBits[a].bit));
         }
@@ -2376,6 +2389,17 @@ std::string rom_problem(const std::filesystem::path& path) {
 // and its loading screen (as a network game's joining screen), over a black picture. Without one (--no-gpu, or none
 // SDL can use): SDL's 2D renderer, its 8x8 font, the menu's colours, its renderer then handed on to the game
 // (take_renderer). The keys, a pad or the mouse choose the zip with the system's own dialog; checked at once.
+// The system's dialog for the ROM set's zip; its answer comes on another thread (iPad: the Files app's picker, the zip
+// copied into the app, its answer on the main thread).
+void open_zip_dialog(SDL_DialogFileCallback answer, void* user, SDL_Window* window) {
+#ifdef SPIKEOUT_IOS
+    tools::ios::pick_zip(answer, user, window);
+#else
+    static const SDL_DialogFileFilter kZip[] = {{"Zip files", "zip"}, {"All files", "*"}};
+    SDL_ShowOpenFileDialog(answer, user, window, kZip, 2, nullptr, false);
+#endif
+}
+
 class RomScreen {
 public:
     explicit RomScreen(SDL_Window* window) : window_(window) {}
@@ -2678,8 +2702,7 @@ private:
     // The system's dialog (its answer comes on another thread: take_picked).
     void pick() {
         dialog_open_ = true;
-        static const SDL_DialogFileFilter kZip[] = {{"Zip files", "zip"}, {"All files", "*"}};
-        SDL_ShowOpenFileDialog(&RomScreen::picked, this, window_, kZip, 2, nullptr, false);
+        open_zip_dialog(&RomScreen::picked, this, window_);
     }
     static void SDLCALL picked(void* self, const char* const* files, int) {
         auto* s = static_cast<RomScreen*>(self);
@@ -3012,6 +3035,15 @@ int main(int argc, char** argv) {
     auto start_went_well = [&] { // (this version reached its first picture, or closed normally)
         if (install_place) net::install::mark(*install_place, net::install::Mark::ok);
     };
+#ifdef SPIKEOUT_IOS
+    // (an iPad: landscape only, the home bar hidden until swiped, the screen kept on while playing)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+    constexpr SDL_WindowFlags kWholeScreen = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
+#else
+    constexpr SDL_WindowFlags kWholeScreen = 0;
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "spikeout: SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -3141,7 +3173,7 @@ int main(int argc, char** argv) {
     const bool remembered = !test_run && settings.window_w >= 160 && settings.window_h >= 120;
     SDL_Window* window = SDL_CreateWindow("Spikeout: Final Edition", remembered ? settings.window_w : width * scale,
                                           remembered ? settings.window_h : height * scale,
-                                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN |
+                                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | kWholeScreen |
                                               (remembered && settings.window_maximized ? SDL_WINDOW_MAXIMIZED : 0));
     if (!window) {
         std::fprintf(stderr, "spikeout: %s\n", SDL_GetError());
@@ -3367,6 +3399,24 @@ int main(int argc, char** argv) {
         if (!error.empty()) {
             std::fprintf(stderr, "spikeout: the game couldn't be translated: %s\n", error.c_str());
             const std::string text = "The game couldn't be translated from the ROM set:\n" + error;
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Spikeout", text.c_str(), window);
+            screen.close();
+            close_gpu();
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return 1;
+        }
+#elif defined(SPIKEOUT_INTERP)
+        // The game's code read from this ROM set and decoded for the interpreter: a second or two, nothing kept.
+        start_step("reading the game's code from the ROM set (the interpreter)");
+        screen.preparing(0.5f, "Reading the game's code...");
+        try {
+            const interp::Report report = interp::prepare(m3::games::kSpikeoutFinalEdition, roms, false);
+            std::printf("spikeout: the game's code read in %.2f s (%zu functions, %zu blocks)\n", report.total_s, report.functions,
+                        report.blocks);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "spikeout: the game's code couldn't be read: %s\n", e.what());
+            const std::string text = std::string("The game's code couldn't be read from the ROM set:\n") + e.what();
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Spikeout", text.c_str(), window);
             screen.close();
             close_gpu();
@@ -3772,6 +3822,8 @@ int main(int argc, char** argv) {
     // Pads: players 1 and 2 each the one chosen in Controls (settings.pads, by GUID) when it's connected, else the
     // first connected that no player has.
     std::vector<SDL_Gamepad*> gamepads;
+    tools::TouchControls touch;                 // (a touch screen's buttons: the iPad's)
+    std::array<bool, tools::kActions> touch_held{}; // (theirs held now, player 1's)
     auto add_pad = [&](SDL_JoystickID id) { // (once each: a pad already in the list announced again is left alone)
         for (SDL_Gamepad* pad : gamepads)
             if (SDL_GetGamepadID(pad) == id) return;
@@ -4786,6 +4838,20 @@ int main(int argc, char** argv) {
                  }
                  menu.refresh();
              }});
+        if (player == 0)
+            p.items.push_back({"Touch controls",
+                               "The buttons on a touch screen: a stick wherever your left thumb goes down, the four buttons "
+                               "on the right, Coin and Start between them. Auto: shown unless a controller is connected." +
+                                   std::string(kTouchDevice ? " The menu's button at the top right stays." : ""),
+                               [&] {
+                                   static constexpr const char* kModes[] = {"Auto", "Always", "Hidden"};
+                                   return std::string(kModes[std::clamp(settings.touch_controls, 0, 2)]);
+                               },
+                               [&](int d) {
+                                   settings.touch_controls = (settings.touch_controls + d + 3) % 3;
+                                   changed();
+                                   menu.refresh();
+                               }});
         for (std::size_t a = 0; a < tools::kActions; ++a) {
             p.items.push_back(
                 {tools::kActionNames[a], "",
@@ -5059,8 +5125,7 @@ int main(int argc, char** argv) {
             std::lock_guard guard(pick->lock);
             pick->path = files && files[0] ? std::string(files[0]) : std::string();
         };
-        static const SDL_DialogFileFilter kZip[] = {{"Zip files", "zip"}, {"All files", "*"}};
-        SDL_ShowOpenFileDialog(answer, &rom_pick, window, kZip, 2, nullptr, false);
+        open_zip_dialog(answer, &rom_pick, window);
     };
     auto rom_page = [&] {
         ui::MenuPage p{"ROM set", "", {}};
@@ -6545,7 +6610,7 @@ int main(int argc, char** argv) {
                     SDL_DelayPrecise(static_cast<Uint64>(wait));
                     SDL_PumpEvents();
                     const auto at = std::chrono::steady_clock::now();
-                    read_inputs(shared, focus, settings, player_pads(), at < test_until, at < service_until);
+                    read_inputs(shared, focus, settings, player_pads(), at < test_until, at < service_until, touch_held);
                 }
             }
             std::unique_lock<std::mutex> guard(shared.lock);
@@ -6634,6 +6699,15 @@ int main(int argc, char** argv) {
             }
 #endif
             if (e.type == SDL_EVENT_QUIT) running = false;
+#ifdef SPIKEOUT_GPU
+            // (a touch screen's controls: their fingers theirs while the menu is closed; the menu takes touches as clicks)
+            if (menu_ready && !menu.is_open()) {
+                const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
+                if ((set || kTouchDevice) && touch.handle(e, !set)) continue;
+            }
+            // (sent away: the system takes the fingers, nothing stays held)
+            if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) touch.release_all();
+#endif
             if (e.type == SDL_EVENT_JOYSTICK_ADDED) tools::pads::make_generic_layouts(); // (no layout: SDL then offers it as a gamepad)
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) add_pad(e.gdevice.which);
             if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
@@ -6953,9 +7027,34 @@ int main(int argc, char** argv) {
             load_save(std::exchange(pending_load, {}), pending_load_which);
         }
 #endif
+#ifdef SPIKEOUT_GPU
+        // A touch screen's controls (tools/touch_controls.hpp): laid out in the screen's safe area, drawn under the
+        // menu, closed with it open (the menu takes the touches then, as clicks); the menu's button opens it.
+        if (menu_ready) {
+            const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
+            const bool any = set || kTouchDevice; // (the menu's button stays on a touch device: its only way in)
+            if (touch.take_pause() && !menu.is_open()) open_menu();
+            if (!any || menu.is_open()) touch.release_all();
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            SDL_Rect safe{0, 0, 0, 0};
+            const float density = SDL_GetWindowPixelDensity(window);
+            SDL_FRect safe_px{0, 0, static_cast<float>(pw), static_cast<float>(ph)};
+            if (SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0)
+                safe_px = {static_cast<float>(safe.x) * density, static_cast<float>(safe.y) * density,
+                           static_cast<float>(safe.w) * density, static_cast<float>(safe.h) * density};
+            touch.layout(static_cast<float>(pw), static_cast<float>(ph), safe_px);
+            touch_held = set && !menu.is_open() ? touch.held() : std::array<bool, tools::kActions>{};
+            std::vector<ui::TouchDisc> discs;
+            if (any && !menu.is_open())
+                for (const auto& d : touch.view(!set))
+                    discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down});
+            menu.set_touch(discs);
+        }
+#endif
         const auto now = std::chrono::steady_clock::now();
         lap("menu");
-        read_inputs(shared, focus, settings, player_pads(), now < test_until, now < service_until);
+        read_inputs(shared, focus, settings, player_pads(), now < test_until, now < service_until, touch_held);
         lap("inputs read");
         // Network play: the game, as it gathers its players, starts; the
         // lobby told of players joining; the menu's lobby page kept up to

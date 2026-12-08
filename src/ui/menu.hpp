@@ -135,6 +135,15 @@ struct MenuPage {
     std::function<std::string(int selected)> side_fx;
 };
 
+// A touch screen's controls (tools/touch_controls.hpp), each a disc in the window's pixels.
+struct TouchDisc {
+    enum Kind { button, small, stick_base, stick_knob, pause };
+    float x = 0, y = 0, r = 0;
+    Kind kind = button;
+    std::string label;
+    bool down = false;
+};
+
 class Menu {
 public:
     Menu();
@@ -169,6 +178,8 @@ public:
     void set_watch_banner(const std::string& who, const std::string& note = {});
     // A spectator's switch taking a while: the game dimmed under it (still running), this in the middle; empty: none.
     void set_switch_cover(const std::string& text);
+    // A touch screen's controls over the game, under the menu (none: hidden).
+    void set_touch(const std::vector<TouchDisc>& discs);
 
     bool is_open() const { return open_; }
     bool capturing() const { return static_cast<bool>(capture_); }
@@ -219,6 +230,8 @@ private:
     std::string error_;
     bool open_ = false;
     bool fps_shown_ = false, net_shown_ = false, loading_shown_ = false, banner_shown_ = false, cover_shown_ = false;
+    bool touch_shown_ = false;
+    std::string touch_rml_; // (what the touch controls show: not set again unchanged)
     std::string net_rml_; // (what the seat list shows: not set again unchanged)
     // A page's side picture (MenuPage::side) in its box, its moving layer only when it changes.
     void show_side();

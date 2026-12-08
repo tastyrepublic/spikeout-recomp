@@ -1,0 +1,47 @@
+# The iPad app (docs/building-ios.md): the window with the interpreter (iOS allows no JIT, and downloads carry no
+# code made from the ROM), built for iPadOS on a Mac runner with Xcode. Unsigned for now: an .ipa with no signature,
+# kept as the run's artifact (it installs only once signed: the owner's Apple developer account's certificate and
+# profile, as GitHub secrets, then TestFlight). CI has no ROM: a build check only.
+name: iOS
+
+on:
+  push:
+    branches: [main, 'ios-*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ipad:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shader compilers (they run on the Mac at build time)
+        run: brew install glslang spirv-cross
+      - name: Configure
+        run: |
+          cmake -S . -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON \
+            -DSPIKEOUT_IOS_BUILD=${{ github.run_number }} \
+            -DSPIKEOUT_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: |
+          cmake --build build-ios --config Release --target spikeout-interp -- \
+            -quiet CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Package (unsigned .ipa)
+        run: |
+          app=$(find build-ios -path '*Release-iphoneos/Spikeout.app' -type d | head -n 1)
+          test -n "$app" || { echo "no Spikeout.app built"; exit 1; }
+          echo "app: $app"; du -sh "$app"
+          /usr/libexec/PlistBuddy -c Print "$app/Info.plist"
+          mkdir -p ipa/Payload && cp -R "$app" ipa/Payload/
+          (cd ipa && zip -qry ../Spikeout-unsigned.ipa Payload)
+          ls -l Spikeout-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spikeout-ipad-unsigned-${{ github.run_number }}
+          path: Spikeout-unsigned.ipa
+          retention-days: 14

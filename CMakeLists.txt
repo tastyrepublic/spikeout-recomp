@@ -15,6 +15,22 @@ endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# iOS / iPadOS (docs/building-ios.md): configured with -G Xcode -DCMAKE_SYSTEM_NAME=iOS on a Mac (the
+# GitHub workflow ios.yml). Only the app is built for it (spikeout-interp: the interpreter, as iOS allows no JIT,
+# and no recompiled code), the shader compilers taken from the Mac itself (they run at build time). Not yet: the
+# internet lobby (libcurl and its TLS for iOS) and the in-game update (TestFlight and the App Store update it).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(SPIKEOUT_IOS ON)
+    enable_language(OBJCXX) # (tools/ios_files.mm: the Files app's picker)
+    add_compile_definitions(SPIKEOUT_IOS)
+    set(SPIKEOUT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIKEOUT_LOBBY OFF CACHE BOOL "" FORCE)
+    set(SPIKEOUT_UPDATE_KEY "" CACHE STRING "" FORCE)
+    set(SPIKEOUT_ROM_DIR "" CACHE PATH "" FORCE)
+else()
+    set(SPIKEOUT_IOS OFF)
+endif()
+
 option(SPIKEOUT_BUILD_TESTS "Build unit tests" ON)
 option(SPIKEOUT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -363,6 +379,13 @@ endfunction()
 # time to SPIR-V for Vulkan with glslang (BSD-3-Clause and others) and to
 # Metal source with SPIRV-Cross (Apache-2.0), both downloaded as build tools.
 if(SPIKEOUT_GPU)
+  if(SPIKEOUT_IOS)
+    # (cross-built: the compilers must run here, at build time: the Mac's own, e.g. Homebrew's glslang and
+    # spirv-cross)
+    find_program(SPIKEOUT_GLSLANG NAMES glslang glslangValidator REQUIRED)
+    find_program(SPIKEOUT_SPIRV_CROSS NAMES spirv-cross REQUIRED)
+    set(shader_tool_deps)
+  else()
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
     set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
     set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
@@ -387,6 +410,10 @@ if(SPIKEOUT_GPU)
         GIT_TAG vulkan-sdk-1.4.350.0
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(glslang spirv_cross)
+    set(SPIKEOUT_GLSLANG $<TARGET_FILE:glslang-standalone>)
+    set(SPIKEOUT_SPIRV_CROSS $<TARGET_FILE:spirv-cross>)
+    set(shader_tool_deps glslang-standalone spirv-cross)
+  endif()
 
     set(shader_dir ${CMAKE_SOURCE_DIR}/src/gpu/shaders)
     set(shader_out ${CMAKE_BINARY_DIR}/shaders)
@@ -396,6 +423,10 @@ if(SPIKEOUT_GPU)
     set(shaders present.vert present.frag scene.vert scene.frag scene.frag@OPAQUE scene.frag@QUADS
         scene.frag@OPAQUE@QUADS scene.frag@QUADS@BOUNDED scene.frag@OPAQUE@QUADS@BOUNDED background_fog.frag composite.frag screen.frag)
     file(GLOB shader_includes ${shader_dir}/*.glsl)
+    set(msl_ios)
+    if(SPIKEOUT_IOS)
+        set(msl_ios --msl-ios) # (Metal's iOS flavour)
+    endif()
     set(shader_sources)
     foreach(entry ${shaders})
         string(REPLACE "@" ";" parts ${entry})
@@ -417,15 +448,15 @@ if(SPIKEOUT_GPU)
         set(cpp ${shader_out}/${name}.cpp)
         add_custom_command(
             OUTPUT ${cpp}
-            COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -I${shader_dir} ${defines}
+            COMMAND ${SPIKEOUT_GLSLANG} -V --target-env vulkan1.0 -I${shader_dir} ${defines}
                     -o ${spv} ${shader_dir}/${shader}
-            COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -I${shader_dir} ${defines} -DMETAL
+            COMMAND ${SPIKEOUT_GLSLANG} -V --target-env vulkan1.0 -I${shader_dir} ${defines} -DMETAL
                     -o ${metal_spv} ${shader_dir}/${shader}
-            COMMAND $<TARGET_FILE:spirv-cross> ${metal_spv} --msl --msl-version 20100 --msl-decoration-binding --output ${msl}
+            COMMAND ${SPIKEOUT_SPIRV_CROSS} ${metal_spv} --msl ${msl_ios} --msl-version 20100 --msl-decoration-binding --output ${msl}
             COMMAND ${CMAKE_COMMAND} -DNAME=${name} -DSPV=${spv} -DMSL=${msl} -DOUT=${cpp}
                     -P ${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake
             DEPENDS ${shader_dir}/${shader} ${shader_includes} ${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake
-                    glslang-standalone spirv-cross
+                    ${shader_tool_deps}
             COMMENT "Compiling shader ${name}"
             VERBATIM)
         list(APPEND shader_sources ${cpp})
@@ -599,6 +630,53 @@ option(SPIKEOUT_INTERP "Build gamerun-interp (pre-decoded interpreter prototype)
 if(SPIKEOUT_INTERP)
     add_library(spikeout_interp src/interp/interp.cpp)
     target_link_libraries(spikeout_interp PUBLIC recomp_runtime analysis PRIVATE spikeout_warnings)
+
+    # The window with the interpreter: the iPad's app (Spikeout.app), and on a desktop the same program to try it
+    # (touch controls and all) without a ROM-made build.
+    if(SPIKEOUT_FRONTEND AND SPIKEOUT_GPU)
+        if(SPIKEOUT_IOS)
+            add_executable(spikeout-interp MACOSX_BUNDLE tools/spikeout.cpp tools/ios_files.mm)
+            set(SPIKEOUT_BUNDLE_ID "io.github.tastyrepublic.spikeout" CACHE STRING "The iOS app's bundle ID")
+            set(SPIKEOUT_TEAM_ID "" CACHE STRING "The Apple developer team that signs the iOS app (empty: unsigned)")
+            # (the bundle's version: numbers only; a label like -alpha is left out of it)
+            string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" ios_version "${SPIKEOUT_VERSION}")
+            set(SPIKEOUT_IOS_BUILD "1" CACHE STRING "The iOS app's build number (each TestFlight upload a higher one)")
+            set_target_properties(spikeout-interp PROPERTIES
+                OUTPUT_NAME Spikeout
+                MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/assets/ios/Info.plist.in
+                MACOSX_BUNDLE_GUI_IDENTIFIER ${SPIKEOUT_BUNDLE_ID}
+                MACOSX_BUNDLE_BUNDLE_NAME Spikeout
+                MACOSX_BUNDLE_SHORT_VERSION_STRING ${ios_version}
+                MACOSX_BUNDLE_BUNDLE_VERSION ${SPIKEOUT_IOS_BUILD}
+                XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${SPIKEOUT_BUNDLE_ID}
+                XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2" # (iPad only, for now)
+                XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET ${CMAKE_OSX_DEPLOYMENT_TARGET}
+                XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${SPIKEOUT_TEAM_ID}"
+                XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
+            # (the app's icon: the owner's "SO" picture, 1024 square, in an asset catalog made here; Xcode makes the
+            # sizes from it)
+            set(ios_assets ${CMAKE_BINARY_DIR}/ios/Assets.xcassets)
+            file(MAKE_DIRECTORY ${ios_assets}/AppIcon.appiconset)
+            file(WRITE ${ios_assets}/Contents.json "{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
+            configure_file(${CMAKE_SOURCE_DIR}/assets/icon/icon.png ${ios_assets}/AppIcon.appiconset/icon.png COPYONLY)
+            file(WRITE ${ios_assets}/AppIcon.appiconset/Contents.json
+                 "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],"
+                 "\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
+            target_sources(spikeout-interp PRIVATE ${ios_assets})
+            set_source_files_properties(${ios_assets} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+            set_target_properties(spikeout-interp PROPERTIES XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
+            target_link_libraries(spikeout-interp PRIVATE "-framework UIKit" "-framework UniformTypeIdentifiers")
+            target_compile_options(spikeout-interp PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+        else()
+            add_executable(spikeout-interp tools/spikeout.cpp)
+            spikeout_window_app(spikeout-interp)
+        endif()
+        target_link_libraries(spikeout-interp PRIVATE spikeout_interp m3net m3install m3gpu m3ui SDL3::SDL3 spikeout_warnings)
+        target_link_libraries(spikeout-interp PRIVATE app_icon)
+        target_compile_definitions(spikeout-interp PRIVATE SPIKEOUT_INTERP SPIKEOUT_GPU)
+    endif()
+endif()
+if(SPIKEOUT_INTERP AND NOT SPIKEOUT_IOS)
     add_executable(gamerun-interp tools/gamerun.cpp)
     target_link_libraries(gamerun-interp PRIVATE spikeout_interp m3net spikeout_warnings)
     if(WIN32)

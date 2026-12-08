@@ -164,6 +164,7 @@ struct Menu::Impl {
     Rml::Context* ctx = nullptr;
     Rml::ElementDocument* doc = nullptr;
     Rml::ElementDocument* fps = nullptr; // the frame rate (Menu::set_fps)
+    Rml::ElementDocument* touch = nullptr; // a touch screen's controls (Menu::set_touch), under the others
     MenuListener listener;
     AssetFiles files;
     std::set<std::string> flags = flag_codes();
@@ -189,7 +190,10 @@ void Menu::shutdown() {
         impl_->ctx = nullptr;
         impl_->doc = nullptr;
         impl_->fps = nullptr;
+        impl_->touch = nullptr;
     }
+    touch_shown_ = false;
+    touch_rml_.clear();
     if (impl_->gfx) {
         Rml::Shutdown();
         impl_->gfx->Shutdown();
@@ -333,7 +337,60 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "<div id=\"lbar\"><div id=\"lfill\"><div class=\"gt\"></div><div class=\"gb\"></div></div></div><span id=\"lpct\"></span>"
         "<span class=\"detail\" id=\"ldetail\"></span><div id=\"lsteps\"></div><div id=\"lbtns\"></div></div></div>"
         "<div id=\"swcover\"><span class=\"t\" id=\"swtext\"></span></div><div id=\"corner\"><div id=\"fps\"></div></div><div id=\"net\"></div><div id=\"watchb\"></div></body></rml>");
+    // A touch screen's controls (Menu::set_touch): discs placed in the window's pixels, see-through; the menu's button
+    // the owner's "B", an orange ring with two bars as the menu's own orange.
+    impl_->touch = impl_->ctx->LoadDocumentFromMemory(
+        "<rml><head><style>"
+        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; } "
+        ".d { position: absolute; display: block; text-align: center; color: #ffffff; } "
+        ".btn { background-color: #10131a80; border-color: #ffffffa0; color: #ffffffd0; } "
+        ".btn.down { background-color: #ff7a2ed0; border-color: #ffffff; color: #ffffff; } "
+        ".small { background-color: #10131a80; border-color: #ffffff80; color: #ffffffc0; } "
+        ".small.down { background-color: #ff7a2ed0; color: #ffffff; } "
+        ".base { background-color: #ffffff14; border-color: #ffffff50; } .base.down { background-color: #ffffff22; border-color: #ffffff80; } "
+        ".knob { background-color: #ffffff40; border-color: #ffffff90; } .knob.down { background-color: #ff7a2eb0; border-color: #ffffff; } "
+        ".pause { background-color: #140a058c; border-color: #ff7a2e; } .pause.down { background-color: #ff7a2e60; } "
+        ".bar { position: absolute; display: block; background-color: #ff7a2e; } "
+        "</style></head><body></body></rml>");
+    if (impl_->touch) impl_->touch->PushToBack();
     return true;
+}
+
+void Menu::set_touch(const std::vector<TouchDisc>& discs) {
+    if (!impl_->touch) return;
+    // (in the window's pixels: the context's px are its pixels)
+    auto px = [](float v) { return std::to_string(static_cast<int>(std::lround(v))) + "px"; };
+    std::string rml;
+    for (const TouchDisc& d : discs) {
+        const char* kind = d.kind == TouchDisc::button ? "btn" : d.kind == TouchDisc::small ? "small"
+                           : d.kind == TouchDisc::stick_base ? "base" : d.kind == TouchDisc::stick_knob ? "knob" : "pause";
+        const float ring = d.kind == TouchDisc::pause ? std::max(2.0f, d.r * 0.1f) : std::max(1.0f, d.r * 0.05f);
+        const float side = 2 * d.r - 2 * ring; // (the box inside its border)
+        rml += "<div class=\"d " + std::string(kind) + (d.down ? " down" : "") + "\" style=\"left: " + px(d.x - d.r) +
+               "; top: " + px(d.y - d.r) + "; width: " + px(side) + "; height: " + px(side) + "; border-width: " + px(ring) +
+               "; border-radius: " + px(d.r) + "; line-height: " + px(side) + "; font-size: " + px(d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) +
+               ";\">";
+        if (d.kind == TouchDisc::pause) { // (two bars in the ring)
+            const float bw = d.r * 0.2f, bh = d.r * 0.8f, gap = d.r * 0.18f, top = (side - bh) / 2;
+            rml += "<div class=\"bar\" style=\"left: " + px(side / 2 - gap / 2 - bw) + "; top: " + px(top) + "; width: " + px(bw) +
+                   "; height: " + px(bh) + ";\"></div><div class=\"bar\" style=\"left: " + px(side / 2 + gap / 2) + "; top: " +
+                   px(top) + "; width: " + px(bw) + "; height: " + px(bh) + ";\"></div>";
+        } else if (!d.label.empty()) {
+            rml += escape(d.label);
+        }
+        rml += "</div>";
+    }
+    if (rml != touch_rml_) {
+        touch_rml_ = rml;
+        impl_->touch->SetInnerRML(rml); // (the document is its body)
+    }
+    const bool shown = !discs.empty();
+    if (shown != touch_shown_) {
+        touch_shown_ = shown;
+        if (shown) impl_->touch->Show();
+        else impl_->touch->Hide();
+        impl_->touch->PushToBack(); // (under the menu and the corner's)
+    }
 }
 
 void Menu::show_corner() {
@@ -1152,7 +1209,7 @@ bool Menu::handle_event(const SDL_Event& e) {
 }
 
 void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height) {
-    if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_) || !impl_->ctx) return;
+    if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_ && !touch_shown_) || !impl_->ctx) return;
     impl_->ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
     impl_->ratio = static_cast<float>(height) / 720.0f;
     impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);

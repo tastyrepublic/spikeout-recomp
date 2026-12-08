@@ -87,7 +87,9 @@ std::optional<Release> newer_release(const Json& releases, std::string_view curr
 }
 
 const char* platform() {
-#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+#if defined(SPIKEOUT_IOS)
+    return ""; // (iOS: updated through TestFlight or the App Store, never a download of ours)
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
     return "windows-x64";
 #elif defined(__APPLE__) && defined(__aarch64__)
     return "macos-arm64";
