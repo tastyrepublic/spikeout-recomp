@@ -17,7 +17,7 @@ TestFlight.
   The usual CRC check follows.
 - **Touch controls** (`tools/touch_controls.hpp`, drawn by `ui::Menu::set_touch`):
   - a floating stick, wherever the left thumb goes down on the left half;
-  - Beat, Charge, Shift and Jump in one gently curved row on the right;
+  - Shift, Beat, Charge and Jump (left to right) in one gently curved row on the right;
   - Coin and Start small between the thumbs;
   - the menu's button at the top right: the owner's choice "B", an orange ring with two bars.
 
@@ -25,9 +25,15 @@ TestFlight.
   default on iOS: hidden while a controller is connected), Always and Hidden. The menu's button stays on an iPad
   whatever the setting. A computer's default is Hidden. With the menu open, touches are the menu's (as clicks).
 - **The window:** full screen, landscape only, the home bar hidden until swiped (`SDL_HINT_IOS_HIDE_HOME_INDICATOR`).
+- **The internet lobby:** curl built on mbedTLS 3.6 (CMake `SPIKEOUT_CURL_MBEDTLS`, on for iOS: curl 8.15 has no
+  Apple TLS left), trusting the app's own list of authorities (`assets/certs/cacert.pem`, Mozilla's as curl
+  publishes it at https://curl.se/ca/cacert.pem; iOS gives apps no file of them). Refresh it now and then. Tried on
+  Windows with the same option (2026-12-08): GitHub and the lobby reached, a connection without the list refused.
+  The update check is off on iOS.
 - **Not yet:**
-  - the internet lobby, which needs libcurl and a TLS library built for iOS. LAN play is built in, but finding LAN
-    games needs Apple's multicast entitlement, which has to be requested;
+  - finding LAN games: it needs Apple's multicast entitlement (`com.apple.developer.networking.multicast`), asked
+    for on Apple's site (https://developer.apple.com/contact/request/networking-multicast) and, once granted, added
+    to the app's identifier, its profile and an entitlements file;
   - the in-game update (TestFlight and the App Store update the app);
   - a first run on a real iPad (with the signing secrets, or Xcode with the owner's team);
   - an iPhone layout.

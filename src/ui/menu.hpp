@@ -232,6 +232,7 @@ private:
     bool fps_shown_ = false, net_shown_ = false, loading_shown_ = false, banner_shown_ = false, cover_shown_ = false;
     bool touch_shown_ = false;
     std::string touch_rml_; // (what the touch controls show: not set again unchanged)
+    float corner_right_ = -1; // (the frame rate's corner moved left of the menu's button: its right in px; -1 as styled)
     std::string net_rml_; // (what the seat list shows: not set again unchanged)
     // A page's side picture (MenuPage::side) in its box, its moving layer only when it changes.
     void show_side();
@@ -243,6 +244,10 @@ private:
     int selected_ = 0;
     int stick_x_ = 0, stick_y_ = 0; // the left stick's last direction, for its edges
     bool mouse_moved_ = false;      // the mouse moved since the last key or button (a code page: it selects)
+    // A finger on a touch screen: down, dragged past a tap (scrolling the page), where it was and where it went down
+    // (in points).
+    bool touch_down_ = false, touch_dragging_ = false;
+    float touch_y_ = 0, touch_start_y_ = 0;
     std::function<bool(const SDL_Event&)> capture_;
     std::string capture_prompt_;
 };

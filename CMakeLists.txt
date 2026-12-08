@@ -17,14 +17,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # iOS / iPadOS (docs/building-ios.md): configured with -G Xcode -DCMAKE_SYSTEM_NAME=iOS on a Mac (the
 # GitHub workflow ios.yml). Only the app is built for it (spikeout-interp: the interpreter, as iOS allows no JIT,
-# and no recompiled code), the shader compilers taken from the Mac itself (they run at build time). Not yet: the
-# internet lobby (libcurl and its TLS for iOS) and the in-game update (TestFlight and the App Store update it).
+# and no recompiled code), the shader compilers taken from the Mac itself (they run at build time); the lobby
+# on mbedTLS (SPIKEOUT_CURL_MBEDTLS). Not yet: the in-game update (TestFlight and the App Store update it).
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(SPIKEOUT_IOS ON)
     enable_language(OBJCXX) # (tools/ios_files.mm: the Files app's picker)
     add_compile_definitions(SPIKEOUT_IOS)
     set(SPIKEOUT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(SPIKEOUT_LOBBY OFF CACHE BOOL "" FORCE)
     set(SPIKEOUT_UPDATE_KEY "" CACHE STRING "" FORCE)
     set(SPIKEOUT_ROM_DIR "" CACHE PATH "" FORCE)
     # (an archive for TestFlight holds the app alone, under Products/Applications: every library left out of it,
@@ -162,10 +161,14 @@ endif()
 # The internet lobby's client (src/net/lobby.cpp): a WebSocket over TLS to
 # the lobby Worker (lobby/), through libcurl (curl license): the system's if
 # CMake finds it and it speaks wss, else built with the project: on Windows'
-# own TLS (Schannel), elsewhere on OpenSSL. Without it, LAN play only. The
-# lobby's address is fixed in the build (players can't change it).
+# own TLS (Schannel), elsewhere on OpenSSL; on iOS on mbedTLS (curl 8.15 has
+# no Apple TLS left, iOS no OpenSSL), its authorities the app's own list
+# (assets/certs/cacert.pem, Mozilla's, as curl publishes it: iOS gives apps no
+# file of them). Without it, LAN play only. The lobby's address is fixed in the
+# build (players can't change it).
 include(FetchContent)
 option(SPIKEOUT_LOBBY "Build the internet lobby client (libcurl)" ON)
+option(SPIKEOUT_CURL_MBEDTLS "Build curl on mbedTLS with the app's own list of authorities (iOS's way; elsewhere to test it)" ${SPIKEOUT_IOS})
 set(SPIKEOUT_LOBBY_URL "wss://spikeout-lobby.spikeout-lobby.workers.dev/v1/lobby" CACHE STRING "The internet lobby (wss://.../v1/lobby; lobby/, on the owner's Cloudflare account)")
 if(SPIKEOUT_LOBBY)
     # A system libcurl must speak wss: WebSockets are on by default from curl
@@ -173,14 +176,33 @@ if(SPIKEOUT_LOBBY)
     # still declare curl_ws_send, which then says "Unsupported protocol". So
     # it's asked, by running it (cmake/curl_probe: in a directory of its own,
     # so a curl found there and not wanted leaves no target behind).
-    add_subdirectory(cmake/curl_probe)
+    if(NOT SPIKEOUT_CURL_MBEDTLS)
+        add_subdirectory(cmake/curl_probe)
+    endif()
     set(CURL_FOUND OFF)
-    if(SPIKEOUT_SYSTEM_CURL)
+    if(SPIKEOUT_CURL_MBEDTLS)
+        # mbedTLS 3.6 (the long-term branch; curl 8.15 takes 3.x), its library only, as curl's FindMbedTLS
+        # expects it found: the three libraries' targets and the include folder given
+        set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+        set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+        set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+        set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+        set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
+        FetchContent_Declare(mbedtls
+            URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+            URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
+        FetchContent_MakeAvailable(mbedtls)
+        set(MBEDTLS_INCLUDE_DIR ${mbedtls_SOURCE_DIR}/include CACHE PATH "" FORCE)
+        set(MBEDTLS_LIBRARY mbedtls CACHE STRING "" FORCE)
+        set(MBEDX509_LIBRARY mbedx509 CACHE STRING "" FORCE)
+        set(MBEDCRYPTO_LIBRARY mbedcrypto CACHE STRING "" FORCE)
+    elseif(SPIKEOUT_SYSTEM_CURL)
         find_package(CURL REQUIRED)
     elseif(SPIKEOUT_SYSTEM_CURL_SEEN)
         message(STATUS "The system's libcurl doesn't speak wss (no WebSockets): curl built with the project")
     endif()
-    if(NOT CURL_FOUND AND NOT WIN32)
+    if(NOT CURL_FOUND AND NOT WIN32 AND NOT SPIKEOUT_CURL_MBEDTLS)
         if(APPLE AND NOT OPENSSL_ROOT_DIR) # (Homebrew's, which CMake doesn't look in)
             execute_process(COMMAND brew --prefix openssl@3 OUTPUT_VARIABLE _ssl OUTPUT_STRIP_TRAILING_WHITESPACE
                             ERROR_QUIET RESULT_VARIABLE _ssl_found)
@@ -203,7 +225,13 @@ if(SPIKEOUT_LOBBY)
         set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
         set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
-        if(WIN32)
+        if(SPIKEOUT_CURL_MBEDTLS)
+            set(CURL_USE_MBEDTLS ON CACHE BOOL "" FORCE)
+            set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
+            set(CURL_USE_SCHANNEL OFF CACHE BOOL "" FORCE)
+            set(CURL_CA_BUNDLE none CACHE STRING "" FORCE) # (the app gives its own: net::set_ca_file)
+            set(CURL_CA_PATH none CACHE STRING "" FORCE)
+        elseif(WIN32)
             set(CURL_USE_SCHANNEL ON CACHE BOOL "" FORCE)
             set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
         else()
@@ -233,6 +261,18 @@ if(SPIKEOUT_LOBBY AND TARGET CURL::libcurl)
     target_link_libraries(m3net PUBLIC CURL::libcurl)
     target_compile_definitions(m3net PUBLIC SPIKEOUT_LOBBY SPIKEOUT_LOBBY_URL="${SPIKEOUT_LOBBY_URL}"
                                SPIKEOUT_RELEASES_URL="${SPIKEOUT_RELEASES_URL}")
+    if(SPIKEOUT_CURL_MBEDTLS) # (the authorities built in: net::set_ca_file gives them to each request)
+        set(ca_bundle_cpp ${CMAKE_BINARY_DIR}/ca_bundle/ca_bundle_pem.cpp)
+        add_custom_command(
+            OUTPUT ${ca_bundle_cpp}
+            COMMAND ${CMAKE_COMMAND} -DNAME=ca_bundle_pem -DIN=${CMAKE_SOURCE_DIR}/assets/certs/cacert.pem -DOUT=${ca_bundle_cpp}
+                    -P ${CMAKE_SOURCE_DIR}/cmake/embed_file.cmake
+            DEPENDS ${CMAKE_SOURCE_DIR}/assets/certs/cacert.pem ${CMAKE_SOURCE_DIR}/cmake/embed_file.cmake
+            COMMENT "Embedding the list of certificate authorities"
+            VERBATIM)
+        target_sources(m3net PRIVATE ${ca_bundle_cpp})
+        target_compile_definitions(m3net PUBLIC SPIKEOUT_CA_BUNDLE)
+    endif()
     # Bug reports to GitHub (src/net/report.hpp): the repository's issues, opened by the player logged in to GitHub
     # from the game: the project's GitHub App's client ID (public; empty: no login offered, a zip only).
     set(SPIKEOUT_REPORT_REPO "tastyrepublic/spikeout-recomp" CACHE STRING "The GitHub repository the reports become issues on")
@@ -508,6 +548,7 @@ if(SPIKEOUT_GPU)
     foreach(entry menu_rml:ui/menu.rml menu_rcss:ui/menu.rcss font_medium:fonts/BarlowCondensed-Medium.ttf
                   font_semibold:fonts/BarlowCondensed-SemiBold.ttf font_bold_italic:fonts/BarlowCondensed-BoldItalic.ttf
                   flags_png:ui/flags.png flags_rcss:ui/flags.rcss platforms_png:ui/platforms.png platforms_rcss:ui/platforms.rcss
+                  touch_disc_png:ui/touch-disc.png touch_ring_png:ui/touch-ring.png touch_ring_thick_png:ui/touch-ring-thick.png
                   controller_db:controllers/gamecontrollerdb.txt)
         string(REPLACE ":" ";" parts ${entry})
         list(GET parts 0 name)

@@ -24,7 +24,12 @@ size_t keep(char* data, size_t size, size_t count, void* out) {
 
 } // namespace
 
+// (iOS: TestFlight and the App Store update the app, never a download of ours: no check)
+#ifdef SPIKEOUT_IOS
+bool UpdateCheck::available() { return false; }
+#else
 bool UpdateCheck::available() { return true; }
+#endif
 
 UpdateCheck::~UpdateCheck() = default; // (the thread was detached: it holds its own share of the state)
 

@@ -70,6 +70,9 @@ struct AssetFiles : Rml::FileInterface {
         auto* f = new struct Open;
         if (path.size() >= 9 && path.compare(path.size() - 9, 9, "flags.png") == 0) f->asset = &assets::flags_png;
         else if (path.size() >= 13 && path.compare(path.size() - 13, 13, "platforms.png") == 0) f->asset = &assets::platforms_png;
+        else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-disc.png") == 0) f->asset = &assets::touch_disc_png;
+        else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-ring.png") == 0) f->asset = &assets::touch_ring_png;
+        else if (path.size() >= 20 && path.compare(path.size() - 20, 20, "touch-ring-thick.png") == 0) f->asset = &assets::touch_ring_thick_png;
         else if (!(f->file = open_utf8(path))) return delete f, 0;
         return reinterpret_cast<Rml::FileHandle>(f);
     }
@@ -342,14 +345,19 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
     impl_->touch = impl_->ctx->LoadDocumentFromMemory(
         "<rml><head><style>"
         "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; } "
+        // (each disc a smooth white disc and ring, tinted: .f the inside, .r the ring; RmlUi's round borders are jagged)
         ".d { position: absolute; display: block; text-align: center; color: #ffffff; } "
-        ".btn { background-color: #10131a80; border-color: #ffffffa0; color: #ffffffd0; } "
-        ".btn.down { background-color: #ff7a2ed0; border-color: #ffffff; color: #ffffff; } "
-        ".small { background-color: #10131a80; border-color: #ffffff80; color: #ffffffc0; } "
-        ".small.down { background-color: #ff7a2ed0; color: #ffffff; } "
-        ".base { background-color: #ffffff14; border-color: #ffffff50; } .base.down { background-color: #ffffff22; border-color: #ffffff80; } "
-        ".knob { background-color: #ffffff40; border-color: #ffffff90; } .knob.down { background-color: #ff7a2eb0; border-color: #ffffff; } "
-        ".pause { background-color: #140a058c; border-color: #ff7a2e; } .pause.down { background-color: #ff7a2e60; } "
+        ".d img { position: absolute; display: block; } "
+        ".t { position: absolute; display: block; left: 0; top: 0; width: 100%; } "
+        ".btn .f { image-color: #10131a80; } .btn .r { image-color: #ffffffa0; } .btn { color: #ffffffd0; } "
+        ".btn.down .f { image-color: #ff7a2ed0; } .btn.down .r { image-color: #ffffff; } .btn.down { color: #ffffff; } "
+        ".small .f { image-color: #10131a80; } .small .r { image-color: #ffffff80; } .small { color: #ffffffc0; } "
+        ".small.down .f { image-color: #ff7a2ed0; } .small.down { color: #ffffff; } "
+        ".base .f { image-color: #ffffff14; } .base .r { image-color: #ffffff50; } "
+        ".base.down .f { image-color: #ffffff22; } .base.down .r { image-color: #ffffff80; } "
+        ".knob .f { image-color: #ffffff40; } .knob .r { image-color: #ffffff90; } "
+        ".knob.down .f { image-color: #ff7a2eb0; } .knob.down .r { image-color: #ffffff; } "
+        ".pause .f { image-color: #140a058c; } .pause .r { image-color: #ff7a2e; } .pause.down .f { image-color: #ff7a2e60; } "
         ".bar { position: absolute; display: block; background-color: #ff7a2e; } "
         "</style></head><body></body></rml>");
     if (impl_->touch) impl_->touch->PushToBack();
@@ -364,25 +372,41 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
     for (const TouchDisc& d : discs) {
         const char* kind = d.kind == TouchDisc::button ? "btn" : d.kind == TouchDisc::small ? "small"
                            : d.kind == TouchDisc::stick_base ? "base" : d.kind == TouchDisc::stick_knob ? "knob" : "pause";
-        const float ring = d.kind == TouchDisc::pause ? std::max(2.0f, d.r * 0.1f) : std::max(1.0f, d.r * 0.05f);
-        const float side = 2 * d.r - 2 * ring; // (the box inside its border)
+        // The ring: 10% of the radius on the pause button, 5% on the others (assets/ui/touch-ring-thick.png and
+        // touch-ring.png); the inside a disc filling the ring's hole, overlapping it a little so no gap shows
+        const bool thick = d.kind == TouchDisc::pause;
+        const float side = 2 * d.r, inset = d.r * (thick ? 0.1f : 0.05f) * 0.5f;
         rml += "<div class=\"d " + std::string(kind) + (d.down ? " down" : "") + "\" style=\"left: " + px(d.x - d.r) +
-               "; top: " + px(d.y - d.r) + "; width: " + px(side) + "; height: " + px(side) + "; border-width: " + px(ring) +
-               "; border-radius: " + px(d.r) + "; line-height: " + px(side) + "; font-size: " + px(d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) +
-               ";\">";
+               "; top: " + px(d.y - d.r) + "; width: " + px(side) + "; height: " + px(side) + ";\">"
+               "<img class=\"f\" src=\"touch-disc.png\" style=\"left: " + px(inset) + "; top: " + px(inset) + "; width: " +
+               px(side - 2 * inset) + "; height: " + px(side - 2 * inset) + ";\"/>"
+               "<img class=\"r\" src=\"" + (thick ? "touch-ring-thick.png" : "touch-ring.png") + "\" style=\"left: 0px; top: 0px; width: " +
+               px(side) + "; height: " + px(side) + ";\"/>";
         if (d.kind == TouchDisc::pause) { // (two bars in the ring)
             const float bw = d.r * 0.2f, bh = d.r * 0.8f, gap = d.r * 0.18f, top = (side - bh) / 2;
             rml += "<div class=\"bar\" style=\"left: " + px(side / 2 - gap / 2 - bw) + "; top: " + px(top) + "; width: " + px(bw) +
                    "; height: " + px(bh) + ";\"></div><div class=\"bar\" style=\"left: " + px(side / 2 + gap / 2) + "; top: " +
                    px(top) + "; width: " + px(bw) + "; height: " + px(bh) + ";\"></div>";
         } else if (!d.label.empty()) {
-            rml += escape(d.label);
+            rml += "<div class=\"t\" style=\"height: " + px(side) + "; line-height: " + px(side) + "; font-size: " +
+                   px(d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
         }
         rml += "</div>";
     }
     if (rml != touch_rml_) {
         touch_rml_ = rml;
         impl_->touch->SetInnerRML(rml); // (the document is its body)
+    }
+    // The frame rate's corner (top right) moved left of the menu's button while that is drawn (it sat on it)
+    float corner_right = -1;
+    for (const TouchDisc& d : discs)
+        if (d.kind == TouchDisc::pause) corner_right = static_cast<float>(impl_->ctx->GetDimensions().x) - (d.x - d.r) + d.r * 0.4f;
+    if (corner_right != corner_right_ && impl_->fps) {
+        corner_right_ = corner_right;
+        if (Rml::Element* corner = impl_->fps->GetElementById("corner")) {
+            if (corner_right < 0) corner->RemoveProperty("right");
+            else corner->SetProperty("right", px(corner_right));
+        }
     }
     const bool shown = !discs.empty();
     if (shown != touch_shown_) {
@@ -1189,16 +1213,36 @@ bool Menu::handle_event(const SDL_Event& e) {
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        mouse_moved_ = true;
         const float d = SDL_GetWindowPixelDensity(impl_->window);
+        // A finger dragged on a touch screen (SDL's mouse made from it) scrolls a long page, as a phone's list; once
+        // it has moved, lifting it is no tap.
+        if (e.motion.which == SDL_TOUCH_MOUSEID && touch_down_) {
+            const float dy = (e.motion.y - touch_y_) * d;
+            touch_y_ = e.motion.y;
+            if (!touch_dragging_ && std::abs(e.motion.y - touch_start_y_) * d > 12.0f * impl_->ratio) touch_dragging_ = true;
+            if (touch_dragging_)
+                if (Rml::Element* rows = impl_->doc ? impl_->doc->GetElementById("rows") : nullptr)
+                    rows->SetScrollTop(rows->GetScrollTop() - dy);
+            return true;
+        }
+        mouse_moved_ = true;
         impl_->ctx->ProcessMouseMove(static_cast<int>(e.motion.x * d), static_cast<int>(e.motion.y * d), 0);
         return true;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (e.button.which == SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) {
+            touch_down_ = true, touch_dragging_ = false, touch_y_ = touch_start_y_ = e.button.y;
+            const float d = SDL_GetWindowPixelDensity(impl_->window);
+            impl_->ctx->ProcessMouseMove(static_cast<int>(e.button.x * d), static_cast<int>(e.button.y * d), 0);
+        }
         if (e.button.button == SDL_BUTTON_LEFT) impl_->ctx->ProcessMouseButtonDown(0, 0);
         else if (e.button.button == SDL_BUTTON_RIGHT) pop();
         return true;
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e.button.which == SDL_TOUCH_MOUSEID && touch_down_) {
+            touch_down_ = false;
+            if (touch_dragging_) impl_->ctx->ProcessMouseMove(-1, -1, 0); // (a drag, not a tap: released off every row)
+        }
         if (e.button.button == SDL_BUTTON_LEFT) impl_->ctx->ProcessMouseButtonUp(0, 0);
         return true;
     case SDL_EVENT_MOUSE_WHEEL:

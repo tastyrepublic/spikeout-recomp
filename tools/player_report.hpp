@@ -358,7 +358,12 @@ inline std::string os_name() {
 #ifdef __APPLE__
     char product[64] = "";
     std::size_t size = sizeof product;
-    if (sysctlbyname("kern.osproductversion", product, &size, nullptr, 0) == 0) name = std::string("macOS ") + product;
+#ifdef SPIKEOUT_IOS
+    constexpr const char* kOs = "iPadOS "; // (uname's machine below then the model: "iPad13,4")
+#else
+    constexpr const char* kOs = "macOS ";
+#endif
+    if (sysctlbyname("kern.osproductversion", product, &size, nullptr, 0) == 0) name = std::string(kOs) + product;
 #else
     std::ifstream release("/etc/os-release");
     for (std::string line; std::getline(release, line);)

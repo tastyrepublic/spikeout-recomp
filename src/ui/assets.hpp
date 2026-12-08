@@ -21,8 +21,14 @@ extern const Asset font_medium, font_semibold, font_bold_italic; // Barlow Conde
 extern const Asset flags_png, flags_rcss;
 // The players' platforms (the network seat list): "platform-windows", -macos, -linux, -android (tools/platform_icons.cpp)
 extern const Asset platforms_png, platforms_rcss;
+// A touch screen's buttons (ui::Menu::set_touch): a white disc and two rings (5% and 10% of the radius), edges
+// smoothed (made once, 256 x 256), tinted as drawn: RmlUi's own round borders have no smoothing
+extern const Asset touch_disc_png, touch_ring_png, touch_ring_thick_png;
 // The app's icon, 256 x 256 (assets/icon, tools/make-icons.ps1): the window's own (title bar, taskbar, macOS's Dock)
 extern const Asset app_icon_png;
+// The certificate authorities (assets/certs/cacert.pem, Mozilla's, MPL 2.0) curl trusts where the system gives none
+// (iOS: CMake SPIKEOUT_CURL_MBEDTLS, net::set_ca_file); linked only there
+extern const Asset ca_bundle_pem;
 // SDL_GameControllerDB (assets/controllers, zlib licence): pads and sticks SDL has no layout of its own for
 extern const Asset controller_db;
 } // namespace assets

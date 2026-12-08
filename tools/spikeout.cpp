@@ -179,8 +179,11 @@ constexpr int kWidth = m3::TilegenRenderer::kWidth, kHeight = m3::TilegenRendere
 constexpr std::size_t kMaxBoards = 4;
 #ifdef SPIKEOUT_IOS
 constexpr bool kTouchDevice = true; // (a touch screen first: the menu's button always drawn)
+// (iOS: always the whole screen, and an app never quits itself (the system closes it): no Fullscreen, no Quit)
+constexpr bool kWholeScreenOnly = true;
 #else
 constexpr bool kTouchDevice = false;
+constexpr bool kWholeScreenOnly = false;
 #endif
 constexpr uint32_t kTurnLines = 8; // display lines a linked board runs before passing the turn on
 
@@ -2554,7 +2557,8 @@ private:
         }
         // (the loading screen as a question, as the mockup the owner chose: the title, what's needed, the reason in red,
         // two buttons; the keys, a pad or the mouse)
-        static const std::vector<std::string> kLabels = {"Choose the zip file", "Quit"};
+        static const std::vector<std::string> kLabels =
+            kWholeScreenOnly ? std::vector<std::string>{"Choose the zip file"} : std::vector<std::string>{"Choose the zip file", "Quit"}; // (iOS: no Quit)
         const int buttons = static_cast<int>(kLabels.size());
         int selected = 0;
         auto show = [&] {
@@ -2587,7 +2591,7 @@ private:
                     if (k == SDL_SCANCODE_UP || k == SDL_SCANCODE_LEFT) selected = (selected + buttons - 1) % buttons;
                     if (k == SDL_SCANCODE_DOWN || k == SDL_SCANCODE_RIGHT || k == SDL_SCANCODE_TAB) selected = (selected + 1) % buttons;
                     if (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER || k == SDL_SCANCODE_SPACE) act = selected;
-                    if (k == SDL_SCANCODE_ESCAPE) act = 1;
+                    if (k == SDL_SCANCODE_ESCAPE && buttons > 1) act = 1;
                 } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
                     SDL_OpenGamepad(e.gdevice.which); // (the game's own list later: SDL_GetGamepads)
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -3155,7 +3159,7 @@ int main(int argc, char** argv) {
 #endif
         std::printf("spikeout: detailed logging on\n");
     }
-    if (settings.check_updates && !net::dev_build(version)) update_check.start(version);
+    if (net::UpdateCheck::available() && settings.check_updates && !net::dev_build(version)) update_check.start(version);
     if (cli_render_scale) settings.render_scale = cli_render_scale;
     if (cli_quads) settings.quads = true;
     if (cli_smooth) settings.smooth_motion = true;
@@ -4543,12 +4547,13 @@ int main(int argc, char** argv) {
     std::function<ui::MenuPage()> display_page_made, filters_page_made;
     auto display_page = [&] {
         ui::MenuPage p{"Display", "", {}};
-        p.items.push_back({"Fullscreen", "Play fullscreen or in a window.", [&] { return on_off(settings.fullscreen); },
-                           [&](int) {
-                               settings.fullscreen = !settings.fullscreen;
-                               SDL_SetWindowFullscreen(window, settings.fullscreen);
-                               changed();
-                           }});
+        if (!kWholeScreenOnly)
+            p.items.push_back({"Fullscreen", "Play fullscreen or in a window.", [&] { return on_off(settings.fullscreen); },
+                               [&](int) {
+                                   settings.fullscreen = !settings.fullscreen;
+                                   SDL_SetWindowFullscreen(window, settings.fullscreen);
+                                   changed();
+                               }});
         static constexpr const char* kShapeNames[] = {"Arcade", "The window's", "16:10", "16:9", "21:9"};
         p.items.push_back({"Picture shape",
                            "Arcade: the screen as the cabinet's. Wider shapes open the gameplay's 3D out to the "
@@ -4821,6 +4826,7 @@ int main(int argc, char** argv) {
                      const char* name = SDL_GetGamepadName(pad);
                      return std::string(name ? name : "Pad");
                  }
+                 if (kTouchDevice && !SDL_HasKeyboard() && gamepads.empty()) return std::string("Nothing connected");
                  return std::string(gamepads.empty() ? "Keyboard (no pad connected)" : "Keyboard");
              },
              [&, player](int d) {
@@ -4852,6 +4858,13 @@ int main(int argc, char** argv) {
                                    changed();
                                    menu.refresh();
                                }});
+        // (a touch screen with no keyboard and no pad: no keys or buttons to set, so none listed; connected later, the
+        // page shows them when it's opened again)
+        if (kTouchDevice && !SDL_HasKeyboard() && gamepads.empty()) {
+            p.items.push_back({"Connect a controller or a keyboard to set its buttons here.", "", {}, {}, {}, true});
+            p.items.push_back(back_item());
+            return p;
+        }
         for (std::size_t a = 0; a < tools::kActions; ++a) {
             p.items.push_back(
                 {tools::kActionNames[a], "",
@@ -6467,7 +6480,9 @@ int main(int argc, char** argv) {
                            {}, [&] {
                                menu.push(netgame ? lobby_page() : network_page());
                            }});
-        p.items.push_back({"Display", "Fullscreen, the picture's shape, the widescreen HUD, the frame rate and the network status.",
+        p.items.push_back({"Display",
+                           kWholeScreenOnly ? "The picture's shape, the widescreen HUD, the frame rate and the network status."
+                                            : "Fullscreen, the picture's shape, the widescreen HUD, the frame rate and the network status.",
                            {}, {}, [&] { menu.push(display_page()); }});
         p.items.push_back({"Graphics", "How sharp the 3D is: render scale, antialiasing, quads, the 3D renderer, smooth motion.",
                            {}, {}, [&] { menu.push(graphics_page()); }});
@@ -6477,10 +6492,11 @@ int main(int argc, char** argv) {
         p.items.push_back({"Controls", "Your keys or pad buttons.", {}, {}, [&] { menu.push(controls_page(0)); }});
         if (!(netgame && netgame->running)) // (not in a network game: the same for everyone)
             p.items.push_back({"Game", "Reset, the arcade's test menu, a service credit.", {}, {}, [&] { menu.push(game_page()); }});
-        p.items.push_back({"Quit", "Saves the settings and closes the game.", {}, {}, [&] {
-                               menu.close();
-                               running = false;
-                           }});
+        if (!kWholeScreenOnly)
+            p.items.push_back({"Quit", "Saves the settings and closes the game.", {}, {}, [&] {
+                                   menu.close();
+                                   running = false;
+                               }});
         return p;
     };
     make_root = root_page;
@@ -6707,6 +6723,12 @@ int main(int argc, char** argv) {
             }
             // (sent away: the system takes the fingers, nothing stays held)
             if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) touch.release_all();
+            // (iOS has no Quit: the system may close the app while it's away, so settings changed with the menu still
+            // open are kept now)
+            if (e.type == SDL_EVENT_DID_ENTER_BACKGROUND && settings_changed && !test_run) {
+                tools::save_settings(settings_path, settings);
+                settings_changed = false;
+            }
 #endif
             if (e.type == SDL_EVENT_JOYSTICK_ADDED) tools::pads::make_generic_layouts(); // (no layout: SDL then offers it as a gamepad)
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) add_pad(e.gdevice.which);

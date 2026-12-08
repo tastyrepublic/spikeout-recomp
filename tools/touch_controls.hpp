@@ -50,11 +50,11 @@ public:
             d.y = row_y + kRise[i] * dp_;
             d.label = kButtonLabels[i];
         }
-        // Coin and Start: small, at the bottom, either side of the middle (between the thumbs; the top's middle is the
-        // game's TIME)
+        // Coin and Start: small, at the bottom, between the thumbs (the top's middle is the game's TIME), left of the
+        // middle: on a 4:3 iPad the row's first button reaches nearly to the middle (the owner, 2026-12-08: they were too close)
         const float sr = 24 * dp_, sy = bottom - 16 * dp_ - sr;
-        small_[0] = {w / 2 - 44 * dp_, sy, sr, kSmall, "COIN", false};
-        small_[1] = {w / 2 + 44 * dp_, sy, sr, kSmall, "START", false};
+        small_[0] = {w / 2 - 120 * dp_, sy, sr, kSmall, "COIN", false};
+        small_[1] = {w / 2 - 56 * dp_, sy, sr, kSmall, "START", false};
         pause_ = {right - 16 * dp_ - 22 * dp_, top + 16 * dp_ + 22 * dp_, 22 * dp_, kPause, "", false};
         stick_r_ = 70 * dp_;
         knob_r_ = 30 * dp_;
@@ -175,8 +175,9 @@ public:
     static bool shown(int setting, bool controller) { return setting == 1 || (setting == 0 && !controller); }
 
 private:
-    static constexpr const char* kButtonLabels[4] = {"BEAT", "CHARGE", "SHIFT", "JUMP"};
-    static constexpr Action kButtonActions[4] = {Action::Beat, Action::Charge, Action::Shift, Action::Jump};
+    // Left to right (the owner, 2026-12-08: Shift, Beat, Charge, Jump)
+    static constexpr const char* kButtonLabels[4] = {"SHIFT", "BEAT", "CHARGE", "JUMP"};
+    static constexpr Action kButtonActions[4] = {Action::Shift, Action::Beat, Action::Charge, Action::Jump};
     static constexpr int kOnStick = -1, kOnCoin = -2, kOnStart = -3, kOnPause = -4;
     struct Finger {
         int on = kOnStick; // a button's index (0-3), or one of the kOn values
