@@ -29,7 +29,7 @@ TestFlight.
   - the internet lobby, which needs libcurl and a TLS library built for iOS. LAN play is built in, but finding LAN
     games needs Apple's multicast entitlement, which has to be requested;
   - the in-game update (TestFlight and the App Store update the app);
-  - signing and TestFlight;
+  - a first run on a real iPad (with the signing secrets, or Xcode with the owner's team);
   - an iPhone layout.
 
 ## Building it
@@ -48,13 +48,47 @@ Or open `build-ios/spikeout-recomp.xcodeproj` in Xcode, pick your team (or set `
 on an iPad. CMake options: `SPIKEOUT_BUNDLE_ID` (default `io.github.tastyrepublic.spikeout`), `SPIKEOUT_TEAM_ID`, and
 `SPIKEOUT_IOS_BUILD` (the build number; each TestFlight upload needs a higher one, and CI uses its run number).
 
-## Signing and TestFlight (next)
+## Signing and TestFlight
 
-The owner adds these as GitHub secrets:
-- the distribution certificate (.p12, base64) and its password;
-- an App Store Connect API key (key ID, issuer ID, the .p8);
-- the app's record in App Store Connect with its bundle ID.
+The owner's choice (2026-12-08): TestFlight with internal testers only (the team's own people, up to 100), so no
+Beta App Review. With the six secrets below, every push to `main` or an `ios-*` branch, and every run started by
+hand, is archived, signed and uploaded to TestFlight. Its build number is the run's number. Pull requests (and runs
+without the secrets) still make the unsigned .ipa.
 
-The workflow then imports the certificate into a temporary keychain, builds with the team's profile, makes the .ipa
-with `xcodebuild -exportArchive`, and uploads it to TestFlight. The App Store's icon may have no transparency: the
-1024 icon may need a flattened copy.
+How it signs: the app target alone is signed by hand (CMake `SPIKEOUT_IOS_PROFILE`: Manual, "Apple Distribution",
+the profile's name), and the static libraries aren't signed. `xcodebuild -exportArchive` then uploads with the API
+key (`destination upload`). The team and the bundle ID are read from the profile. `ITSAppUsesNonExemptEncryption`
+false in Info.plist answers the export-compliance question. The icon is `assets/icon/icon-ios.png`, `icon.png` on
+the plate's grey with no alpha channel, since the App Store refuses transparency.
+
+### What the owner does once (a Mac makes the certificate easiest)
+
+1. **The App ID.** developer.apple.com > Certificates, IDs & Profiles > Identifiers > +: App IDs, App. Use an
+   explicit bundle ID, `io.github.tastyrepublic.spikeout`, with no capabilities needed.
+2. **The distribution certificate.** On the Mac, Keychain Access > Certificate Assistant > Request a Certificate
+   From a Certificate Authority: your email, "Saved to disk". Then Certificates > +: **Apple Distribution**, upload
+   that request, and download the .cer. Double-click it to add it to Keychain. In Keychain Access > My Certificates,
+   right-click "Apple Distribution: ..." > Export, as a .p12 with a password.
+3. **The profile.** Profiles > +: Distribution, **App Store Connect**. Pick the App ID, then the certificate, and
+   give it a name (for example "Spikeout App Store"). Download the .mobileprovision.
+4. **The app's record.** appstoreconnect.apple.com > Apps > + New App: iOS, a name (the store's; it must be free on
+   the App Store, so "Spikeout" may be taken), English, the bundle ID from step 1, any SKU (for example
+   `spikeout-recomp`).
+5. **The API key.** App Store Connect > Users and Access > Integrations > App Store Connect API > Team Keys > +, role
+   **App Manager**. Note its Key ID and the Issuer ID above the list, and download the .p8. It can be downloaded
+   only once.
+6. **The testers.** The app > TestFlight > Internal Testing > +: a group, with yourself in it (and anyone of the
+   team).
+7. **The secrets.** github.com/tastyrepublic/spikeout-recomp > Settings > Secrets and variables > Actions > New
+   repository secret, six of them. On a Mac, `base64 -i FILE | pbcopy` copies a file as base64.
+   - `IOS_DIST_CERT_P12`: the .p12 as base64
+   - `IOS_DIST_CERT_PASSWORD`: its password
+   - `IOS_PROFILE`: the .mobileprovision as base64
+   - `ASC_KEY_ID`: the key's ID
+   - `ASC_ISSUER_ID`: the issuer ID
+   - `ASC_KEY_P8`: the .p8 file's text, as it is (`-----BEGIN PRIVATE KEY-----` and all)
+8. **Run it.** Actions > iOS > Run workflow (or push). After Apple's processing (minutes to half an hour), the
+   build shows in the TestFlight app on the iPad, signed in with the same Apple ID.
+
+The certificate and the profile last a year. When they run out, make new ones (steps 2-3) and replace those
+secrets.

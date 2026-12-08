@@ -653,12 +653,22 @@ if(SPIKEOUT_INTERP)
                 XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET ${CMAKE_OSX_DEPLOYMENT_TARGET}
                 XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${SPIKEOUT_TEAM_ID}"
                 XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
+            # (signed by hand for TestFlight (.github/workflows/ios.yml): the App Store profile's name, set on the app
+            # alone: a profile given to every target on xcodebuild's command line is refused by the static libraries)
+            set(SPIKEOUT_IOS_PROFILE "" CACHE STRING "The App Store provisioning profile's name (empty: Xcode's automatic signing)")
+            if(SPIKEOUT_IOS_PROFILE)
+                set_target_properties(spikeout-interp PROPERTIES
+                    XCODE_ATTRIBUTE_CODE_SIGN_STYLE Manual
+                    XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "Apple Distribution"
+                    XCODE_ATTRIBUTE_PROVISIONING_PROFILE_SPECIFIER "${SPIKEOUT_IOS_PROFILE}")
+            endif()
             # (the app's icon: the owner's "SO" picture, 1024 square, in an asset catalog made here; Xcode makes the
-            # sizes from it)
+            # sizes from it. icon-ios.png is icon.png on the plate's grey with no transparency: the App Store refuses
+            # an icon with an alpha channel, and iOS rounds the corners itself)
             set(ios_assets ${CMAKE_BINARY_DIR}/ios/Assets.xcassets)
             file(MAKE_DIRECTORY ${ios_assets}/AppIcon.appiconset)
             file(WRITE ${ios_assets}/Contents.json "{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
-            configure_file(${CMAKE_SOURCE_DIR}/assets/icon/icon.png ${ios_assets}/AppIcon.appiconset/icon.png COPYONLY)
+            configure_file(${CMAKE_SOURCE_DIR}/assets/icon/icon-ios.png ${ios_assets}/AppIcon.appiconset/icon.png COPYONLY)
             file(WRITE ${ios_assets}/AppIcon.appiconset/Contents.json
                  "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],"
                  "\"info\":{\"author\":\"xcode\",\"version\":1}}\n")

@@ -62,6 +62,9 @@
 	<!-- network play: other players on this network (LAN games), asked once -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Spikeout finds and joins network games with other players on this network.</string>
+	<!-- (TestFlight's export question answered here: no encryption beyond the system's) -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
 	<key>GCSupportedGameControllers</key>

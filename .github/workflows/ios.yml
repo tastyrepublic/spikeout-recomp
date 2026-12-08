@@ -1,7 +1,9 @@
 # The iPad app (docs/building-ios.md): the window with the interpreter (iOS allows no JIT, and downloads carry no
-# code made from the ROM), built for iPadOS on a Mac runner with Xcode. Unsigned for now: an .ipa with no signature,
-# kept as the run's artifact (it installs only once signed: the owner's Apple developer account's certificate and
-# profile, as GitHub secrets, then TestFlight). CI has no ROM: a build check only.
+# code made from the ROM), built for iPadOS on a Mac runner with Xcode. CI has no ROM: a build check only.
+# - With the signing secrets (docs/building-ios.md, "Signing and TestFlight") and not a pull request: archived,
+#   signed with the owner's distribution certificate and App Store profile, and uploaded to TestFlight (internal
+#   testers: no review), the run's number its build number.
+# - Without them (a pull request, a fork): an unsigned .ipa, kept as the run's artifact.
 name: iOS
 
 on:
@@ -14,11 +16,108 @@ jobs:
   ipad:
     runs-on: macos-15
     timeout-minutes: 90
+    env:
+      SIGN: ${{ github.event_name != 'pull_request' && secrets.IOS_DIST_CERT_P12 != '' && secrets.IOS_PROFILE != '' && secrets.ASC_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Shader compilers (they run on the Mac at build time)
         run: brew install glslang spirv-cross
+
+      # --- signed: TestFlight ---
+      - name: Certificate and profile
+        if: env.SIGN == 'true'
+        env:
+          P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE }}
+        run: |
+          # (a keychain of its own for the run, its password made here)
+          kc="$RUNNER_TEMP/signing.keychain-db"; kc_pass=$(uuidgen)
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$kc"
+          # (the profile where Xcode looks, named by its UUID; its name and team for the build)
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/app.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+          name=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+          team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")
+          app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+          for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$d" && cp "$RUNNER_TEMP/app.mobileprovision" "$d/$uuid.mobileprovision"
+          done
+          echo "profile: $name ($uuid), team $team, $app_id"
+          {
+            echo "PROFILE_NAME=$name"
+            echo "TEAM_ID=$team"
+            echo "BUNDLE_ID=${app_id#*.}"
+          } >> "$GITHUB_ENV"
+      - name: Configure (signed)
+        if: env.SIGN == 'true'
+        run: |
+          cmake -S . -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON \
+            -DCMAKE_XCODE_GENERATE_SCHEME=ON \
+            -DSPIKEOUT_IOS_BUILD=${{ github.run_number }} \
+            -DSPIKEOUT_TEAM_ID="$TEAM_ID" \
+            -DSPIKEOUT_BUNDLE_ID="$BUNDLE_ID" \
+            -DSPIKEOUT_IOS_PROFILE="$PROFILE_NAME" \
+            -DSPIKEOUT_WARNINGS_AS_ERRORS=ON
+      - name: Archive (signed)
+        if: env.SIGN == 'true'
+        run: |
+          xcodebuild -quiet -project build-ios/spikeout-recomp.xcodeproj -scheme spikeout-interp \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Spikeout.xcarchive" archive
+          ls "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications"
+          /usr/libexec/PlistBuddy -c Print "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Info.plist"
+      - name: Upload to TestFlight
+        if: env.SIGN == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>testFlightInternalTestingOnly</key><true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Spikeout.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
+            -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          rm "$key"
+          echo "Uploaded build ${{ github.run_number }}: it shows in TestFlight once Apple has processed it."
+      - name: Remove the keychain
+        if: always() && env.SIGN == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+      # --- unsigned: a build check and an .ipa ---
       - name: Configure
+        if: env.SIGN != 'true'
         run: |
           cmake -S . -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
@@ -28,10 +127,12 @@ jobs:
             -DSPIKEOUT_IOS_BUILD=${{ github.run_number }} \
             -DSPIKEOUT_WARNINGS_AS_ERRORS=ON
       - name: Build
+        if: env.SIGN != 'true'
         run: |
           cmake --build build-ios --config Release --target spikeout-interp -- \
             -quiet CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
       - name: Package (unsigned .ipa)
+        if: env.SIGN != 'true'
         run: |
           app=$(find build-ios -path '*Release-iphoneos/Spikeout.app' -type d | head -n 1)
           test -n "$app" || { echo "no Spikeout.app built"; exit 1; }
@@ -41,6 +142,7 @@ jobs:
           (cd ipa && zip -qry ../Spikeout-unsigned.ipa Payload)
           ls -l Spikeout-unsigned.ipa
       - uses: actions/upload-artifact@v4
+        if: env.SIGN != 'true'
         with:
           name: spikeout-ipad-unsigned-${{ github.run_number }}
           path: Spikeout-unsigned.ipa
