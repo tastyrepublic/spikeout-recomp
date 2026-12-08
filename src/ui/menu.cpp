@@ -369,6 +369,8 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         ".knob.down .f { image-color: #ff7a2eb0; } .knob.down .r { image-color: #ffffff; } "
         ".pause .f { image-color: #140a058c; } .pause .r { image-color: #ff7a2e; } .pause.down .f { image-color: #ff7a2e60; } "
         ".bar { position: absolute; display: block; background-color: #ff7a2e; } "
+        // (arranging the buttons: the game dimmed under them, the bar's words)
+        ".text { color: #ffffffe8; white-space: nowrap; } "
         "</style></head><body></body></rml>");
     if (impl_->touch) impl_->touch->PushToBack();
     return true;
@@ -380,6 +382,19 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
     auto px = [](float v) { return std::to_string(static_cast<int>(std::lround(v))) + "px"; };
     std::string rml;
     for (const TouchDisc& d : discs) {
+        if (d.kind == TouchDisc::shade) {
+            const Rml::Vector2i size = impl_->ctx->GetDimensions();
+            rml += "<div class=\"d shade\" style=\"width: " + px(static_cast<float>(size.x)) + "; height: " +
+                   px(static_cast<float>(size.y)) + "; background-color: #00000090;\"></div>";
+            continue;
+        }
+        if (d.kind == TouchDisc::text) {
+            const float f = d.font > 0 ? d.font : d.r * 0.3f;
+            rml += "<div class=\"d text\" style=\"left: " + px(d.x - d.r) + "; top: " + px(d.y - f * 0.7f) + "; width: " +
+                   px(2 * d.r) + "; height: " + px(f * 1.4f) + "; line-height: " + px(f * 1.4f) + "; font-size: " + px(f) +
+                   ";\">" + escape(d.label) + "</div>";
+            continue;
+        }
         const char* kind = d.kind == TouchDisc::button ? "btn" : d.kind == TouchDisc::small ? "small"
                            : d.kind == TouchDisc::stick_base ? "base" : d.kind == TouchDisc::stick_knob ? "knob" : "pause";
         // The ring: 10% of the radius on the pause button, 5% on the others (assets/ui/touch-ring-thick.png and
@@ -399,7 +414,7 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
                    px(top) + "; width: " + px(bw) + "; height: " + px(bh) + ";\"></div>";
         } else if (!d.label.empty()) {
             rml += "<div class=\"t\" style=\"height: " + px(side) + "; line-height: " + px(side) + "; font-size: " +
-                   px(d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
+                   px(d.font > 0 ? d.font : d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
         }
         rml += "</div>";
     }

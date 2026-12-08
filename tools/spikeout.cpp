@@ -3827,6 +3827,7 @@ int main(int argc, char** argv) {
     // first connected that no player has.
     std::vector<SDL_Gamepad*> gamepads;
     tools::TouchControls touch;                 // (a touch screen's buttons: the iPad's)
+    touch.set_arrangement(settings.touch_layout, settings.touch_button_size, settings.touch_stick_size);
     std::array<bool, tools::kActions> touch_held{}; // (theirs held now, player 1's)
     auto add_pad = [&](SDL_JoystickID id) { // (once each: a pad already in the list announced again is left alone)
         for (SDL_Gamepad* pad : gamepads)
@@ -4862,13 +4863,23 @@ int main(int argc, char** argv) {
                                }});
         if (player == 0)
             p.items.push_back({"Touch stick",
-                               "Floating: the stick goes wherever your left thumb comes down, and follows it. Fixed: it "
-                               "stays where it's drawn, at the bottom left.",
+                               "Floating: the stick goes wherever your thumb comes down on its side of the screen, and "
+                               "follows it. Fixed: it stays where it's drawn.",
                                [&] { return std::string(settings.touch_stick_fixed ? "Fixed" : "Floating"); },
                                [&](int) {
                                    settings.touch_stick_fixed = !settings.touch_stick_fixed;
                                    changed();
                                    menu.refresh();
+                               }});
+        // (the touch buttons arranged: the menu closes, the game stays paused, Done comes back here; a computer's
+        // only while its touch buttons are shown, with the mouse)
+        if (player == 0 && (kTouchDevice || settings.touch_controls != 2))
+            p.items.push_back({"Arrange touch buttons",
+                               "Drag the four buttons, Coin, Start and the stick wherever you want them, and choose the "
+                               "buttons' and the stick's sizes. Reset puts them back as they were at first.",
+                               {}, {}, [&] {
+                                   menu.close();
+                                   touch.start_editing();
                                }});
         // (a touch screen with no keyboard and no pad: no keys or buttons to set, so none listed; connected later, the
         // page shows them when it's opened again)
@@ -6730,6 +6741,16 @@ int main(int argc, char** argv) {
 #ifdef SPIKEOUT_GPU
             // (a touch screen's controls: their fingers theirs while the menu is closed; the menu takes touches as clicks)
             if (menu_ready && !menu.is_open()) {
+                // (arranging them: every touch and click theirs, Escape (or a pad's Back) is Done)
+                if (touch.editing()) {
+                    if ((e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) ||
+                        (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START))) {
+                        touch.finish();
+                        continue;
+                    }
+                    if (touch.handle(e, false)) continue;
+                }
                 const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
                 if ((set || kTouchDevice) && touch.handle(e, !set)) continue;
             }
@@ -7010,7 +7031,8 @@ int main(int argc, char** argv) {
             }
 #endif
         }
-        const bool menu_open = menu_ready && menu.is_open();
+        // (arranging the touch buttons counts as the menu: the game paused, settings kept as the menu closes)
+        const bool menu_open = menu_ready && (menu.is_open() || touch.editing());
         if (menu_open != menu_was_open) {
             {
                 const std::size_t board = shared.netplay ? shared.local : 0;
@@ -7066,8 +7088,10 @@ int main(int argc, char** argv) {
         // menu, closed with it open (the menu takes the touches then, as clicks); the menu's button opens it.
         if (menu_ready) {
             const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
-            const bool any = set || kTouchDevice; // (the menu's button stays on a touch device: its only way in)
-            if (touch.take_pause() && !menu.is_open()) open_menu();
+            const bool editing = touch.editing();
+            // (the menu's button stays on a touch device: its only way in; all of them while they're arranged)
+            const bool any = set || kTouchDevice || editing;
+            if (touch.take_pause() && !menu.is_open() && !editing) open_menu();
             if (!any || menu.is_open()) touch.release_all();
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(window, &pw, &ph);
@@ -7077,14 +7101,73 @@ int main(int argc, char** argv) {
             if (SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0)
                 safe_px = {static_cast<float>(safe.x) * density, static_cast<float>(safe.y) * density,
                            static_cast<float>(safe.w) * density, static_cast<float>(safe.h) * density};
-            touch.layout(static_cast<float>(pw), static_cast<float>(ph), safe_px);
+            touch.layout(static_cast<float>(pw), static_cast<float>(ph), safe_px, density);
             touch.set_fixed_stick(settings.touch_stick_fixed);
+            // (tests: SPIKEOUT_TEST_ARRANGE=1 starts arranging the touch buttons once the game shows its first picture,
+            // then, with fingers made as SDL's (the iPad's path), drags Jump onto Beat and the stick up and right,
+            // makes the buttons bigger twice and the stick smaller once, waits 6 s and presses Done)
+            static int test_arrange = std::getenv("SPIKEOUT_TEST_ARRANGE") ? 0 : -1;
+            if (test_arrange == 0 && shared.screens[0].frame_number > 0) test_arrange = 1, touch.start_editing();
+            if (test_arrange > 0 && touch.editing() && pw > 0 && ph > 0) {
+                static auto started = std::chrono::steady_clock::now();
+                const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+                const float fw = static_cast<float>(pw), fh = static_cast<float>(ph);
+                auto find = [&](const char* label, int nth) {
+                    for (const auto& d : touch.view(false))
+                        if (d.label == label && nth-- == 0) return std::array<float, 2>{d.x / fw, d.y / fh};
+                    return std::array<float, 2>{-1, -1};
+                };
+                auto finger = [&](SDL_EventType type, float x, float y) {
+                    SDL_Event f{};
+                    f.type = type;
+                    f.tfinger.fingerID = 7, f.tfinger.x = x, f.tfinger.y = y;
+                    SDL_PushEvent(&f);
+                };
+                auto drag = [&](std::array<float, 2> from, float dx, float dy) {
+                    finger(SDL_EVENT_FINGER_DOWN, from[0], from[1]);
+                    for (int k = 1; k <= 8; ++k) finger(SDL_EVENT_FINGER_MOTION, from[0] + dx * static_cast<float>(k) / 8, from[1] + dy * static_cast<float>(k) / 8);
+                    finger(SDL_EVENT_FINGER_UP, from[0] + dx, from[1] + dy);
+                };
+                auto tap = [&](std::array<float, 2> at) { drag(at, 0, 0); };
+                static const double steps[] = {1.0, 1.3, 1.6, 1.8, 2.0, 8.0};
+                if (test_arrange <= 6 && t >= steps[test_arrange - 1]) {
+                    switch (test_arrange) {
+                    case 1: drag(find("JUMP", 0), -0.2f, -0.02f); break; // (onto Beat: the others pushed aside)
+                    case 2: {
+                        // (the stick: the faint knob at rest, the second disc of kind stick)
+                        for (const auto& d : touch.view(false))
+                            if (d.kind == tools::TouchControls::kStickBase) {
+                                drag({d.x / fw, d.y / fh}, 0.12f, -0.2f);
+                                break;
+                            }
+                        break;
+                    }
+                    case 3: tap(find("+", 0)); break;
+                    case 4: tap(find("+", 0)); break;
+                    case 5: tap(find("-", 1)); break;
+                    case 6: tap(find("DONE", 0)); break;
+                    }
+                    ++test_arrange;
+                }
+            }
             touch_held = set && !menu.is_open() ? touch.held() : std::array<bool, tools::kActions>{};
             std::vector<ui::TouchDisc> discs;
             if (any && !menu.is_open())
-                for (const auto& d : touch.view(!set))
-                    discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down});
+                for (const auto& d : touch.view(!set && !editing))
+                    discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down, d.font});
             menu.set_touch(discs);
+            // (Done: the arrangement kept, back to the Controls page it came from)
+            if (touch.take_done()) {
+                settings.touch_layout = touch.places();
+                settings.touch_button_size = touch.button_size();
+                settings.touch_stick_size = touch.stick_size();
+                changed();
+                std::printf("touch: buttons arranged (%s, buttons %d%%, stick %d%%)\n",
+                            settings.touch_layout.empty() ? "the usual places" : settings.touch_layout.c_str(),
+                            settings.touch_button_size, settings.touch_stick_size);
+                menu.open(root_page());
+                menu.push(controls_page(0));
+            }
         }
 #endif
         const auto now = std::chrono::steady_clock::now();

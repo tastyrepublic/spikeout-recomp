@@ -109,6 +109,11 @@ struct Settings {
     // The touch stick: floating (its base where the left thumb goes down, following it past its edge) or fixed in its
     // drawn place (the owner, 2026-12-08)
     bool touch_stick_fixed = false;
+    // The touch buttons arranged by the player (Controls > Arrange touch buttons, the owner 2026-12-08): each one's
+    // centre as fractions of the window, "x,y" for Shift, Beat, Charge, Jump, Coin, Start and the stick, apart by
+    // spaces; empty: the usual layout. Their sizes in percent (the four buttons; the stick).
+    std::string touch_layout;
+    int touch_button_size = 100, touch_stick_size = 100;
     bool show_net = true;  // a network game's seats (players, their connection) under it
     bool check_updates = true; // at each start, ask GitHub whether a newer version is out (src/net/update.hpp)
     bool detailed_log = false; // the network and timing lines in spikeout.log too (SPIKEOUT_NET_DEBUG), from the next start
@@ -280,6 +285,9 @@ inline Settings load_settings(const std::string& path) {
     get_bool("show_fps", s.show_fps);
     get("touch_controls", s.touch_controls, 0, 2);
     get_bool("touch_stick_fixed", s.touch_stick_fixed);
+    if (auto it = v.find("touch_layout"); it != v.end()) s.touch_layout = it->second;
+    get("touch_button_size", s.touch_button_size, 60, 160);
+    get("touch_stick_size", s.touch_stick_size, 60, 160);
     get_bool("show_net", s.show_net);
     get_bool("check_updates", s.check_updates);
     get_bool("detailed_log", s.detailed_log);
@@ -352,6 +360,9 @@ inline std::string settings_text(const Settings& s) {
     o << "show_fps = " << (s.show_fps ? 1 : 0) << "\n";
     o << "touch_controls = " << s.touch_controls << "\n";
     o << "touch_stick_fixed = " << (s.touch_stick_fixed ? 1 : 0) << "\n";
+    o << "touch_layout = " << s.touch_layout << "\n";
+    o << "touch_button_size = " << s.touch_button_size << "\n";
+    o << "touch_stick_size = " << s.touch_stick_size << "\n";
     o << "show_net = " << (s.show_net ? 1 : 0) << "\n";
     o << "check_updates = " << (s.check_updates ? 1 : 0) << "\n";
     o << "detailed_log = " << (s.detailed_log ? 1 : 0) << "\n";

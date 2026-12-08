@@ -137,11 +137,13 @@ struct MenuPage {
 
 // A touch screen's controls (tools/touch_controls.hpp), each a disc in the window's pixels.
 struct TouchDisc {
-    enum Kind { button, small, stick_base, stick_knob, pause };
+    // (text: a label alone, r its half width; shade: the whole window dimmed, arranging the buttons)
+    enum Kind { button, small, stick_base, stick_knob, pause, text, shade };
     float x = 0, y = 0, r = 0;
     Kind kind = button;
     std::string label;
     bool down = false;
+    float font = 0; // the label's size in pixels (0: from the radius)
 };
 
 class Menu {
