@@ -8150,6 +8150,14 @@ int main(int argc, char** argv) {
     if (keep_reports) tools::problems::keep_stats(report_folder, game_stats());
     if (netgame) parting(), netgame->session().leave();
     stop_games();
+    // (still in an arcade link room (not started: a started game asks "Leave the game?" first, direct_end): left as the
+    // window closes, the others told at once; its lobby thread joined first. In 0.2.0-alpha it wasn't: that thread, done
+    // but never joined, ended the program as it was destroyed (std::terminate), every such close reported as a crash)
+    if (direct_worker.joinable()) direct_worker.join(); // (its lobby answer first, some seconds at most)
+    direct_lobby.reset();
+    if (direct_room) direct_room->leave();
+    shared.direct = nullptr;
+    direct_room.reset();
     if (keep_reports) {
         shared.net_rec.close();
         std::lock_guard guard(shared.recordings_lock);
