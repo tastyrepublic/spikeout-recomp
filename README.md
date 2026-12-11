@@ -194,6 +194,16 @@ The game is coming to iPad, and is running on test iPads through Apple's TestFli
 saying which iPad you have helps too. No email address needed: TestFlight's public link lets anyone join through the
 TestFlight app. You'll need iPadOS 16.4 or later and your own `spikeofe.zip`.
 
+### Spikers Battle's fighters in Spikeout (in development)
+
+<p align="center">
+  <a href="https://youtu.be/8KqTD6FvvWc"><b>Watch Hikaru from Spikers Battle playing in Spikeout</b></a>
+</p>
+
+A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
+**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. Hikaru is playable in
+a test build; there is nothing to download yet, and it will never include any game files.
+
 ### Understanding the whole game
 
 Work is underway on understanding every part of the game's own program: a full map of its code, with the names SEGA
