@@ -126,8 +126,7 @@ struct MenuListener : Rml::EventListener {
             if (ev.GetId() == Rml::EventId::Click) {
                 menu->code_press(k);
             } else if (menu->mouse_moved_ && menu->stack_.back().code->key != k) { // (not a key redrawn under a still pointer)
-                menu->stack_.back().code->key = k;
-                menu->build_code();
+                menu->select_key(k);
             }
             return;
         }
@@ -261,7 +260,9 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
     // flags.rcss's sprite sheet).
     impl_->fps = impl_->ctx->LoadDocumentFromMemory(
         "<rml><head><style>" + std::string(assets::flags_rcss.text()) + std::string(assets::platforms_rcss.text()) +
-        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; } "
+        // (no pointer: it covers the window, over the menu too, and shown each time a network game's seats were set it took
+        // every touch and click from the menu: the owner's iPad, 2026-12-11)
+        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; } "
         "#corner { position: absolute; right: 16dp; top: 10dp; } "
         "#fps { display: block; text-align: right; font-size: 26dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
         "#net { position: absolute; right: 16dp; top: 35%; } " // (the seats down at the side, a little above the middle: the owner's choice)
@@ -354,7 +355,7 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
     // the owner's "B", an orange ring with two bars as the menu's own orange.
     impl_->touch = impl_->ctx->LoadDocumentFromMemory(
         "<rml><head><style>"
-        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; } "
+        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; } "
         // (each disc a smooth white disc and ring, tinted: .f the inside, .r the ring; RmlUi's round borders are jagged)
         ".d { position: absolute; display: block; text-align: center; color: #ffffff; } "
         ".d img { position: absolute; display: block; } "
@@ -650,6 +651,7 @@ void Menu::close() {
     capture_ = nullptr;
     impl_->doc->Hide();
     open_ = false;
+    pressed_ = false, refresh_due_ = false, held_page_.reset();
     stack_.clear();
     if (text_input_on_) SDL_StopTextInput(impl_->window), text_input_on_ = false;
     SDL_HideCursor();
@@ -676,6 +678,10 @@ void Menu::pop() {
 
 void Menu::replace(MenuPage page) {
     if (stack_.empty()) return;
+    if (pressing()) { // (a row being pressed: put in place once it's let go, if its page is still the one shown)
+        held_page_ = std::move(page), held_depth_ = stack_.size(), held_name_ = stack_.back().name;
+        return;
+    }
     stack_.back() = std::move(page);
     const MenuPage& p = stack_.back();
     const int rows = static_cast<int>(p.items.size());
@@ -686,7 +692,33 @@ void Menu::replace(MenuPage page) {
 }
 
 void Menu::refresh() {
-    if (open_) build();
+    if (!open_) return;
+    if (pressing()) {
+        refresh_due_ = true;
+        return;
+    }
+    // (the page left where a finger scrolled it, not back at the selected row)
+    Rml::Element* rows = impl_->doc->GetElementById("rows");
+    const float top = rows->GetScrollTop();
+    build();
+    if (!stack_.back().text && !stack_.back().code) rows->SetScrollTop(top);
+}
+
+// A finger or the button down on a row: the rows made again under it (a network game's page, four times a second) would
+// lose the press, so they wait until it's let go (a few seconds at most, a release that never comes).
+bool Menu::pressing() const { return pressed_ && SDL_GetTicks() - pressed_at_ < 3000; }
+
+void Menu::released() {
+    if (!open_ || stack_.empty()) {
+        held_page_.reset(), refresh_due_ = false;
+        return;
+    }
+    if (held_page_) {
+        MenuPage page = std::move(*held_page_);
+        held_page_.reset();
+        if (stack_.size() == held_depth_ && stack_.back().name == held_name_) replace(std::move(page)), refresh_due_ = false;
+    }
+    if (std::exchange(refresh_due_, false)) refresh();
 }
 
 void Menu::build() {
@@ -828,6 +860,16 @@ void Menu::build_code() {
     rml += "</div>";
     impl_->doc->GetElementById("rows")->SetInnerRML(rml);
     impl_->doc->GetElementById("note")->SetInnerRML(escape(stack_.back().note));
+}
+
+// Another on-screen key selected, the keys left as they are: made again (build_code) as a finger went down on one, the
+// key it pressed was gone before it lifted, so the first touch only selected and a second typed (the owner's iPad,
+// 2026-12-11).
+void Menu::select_key(int k) {
+    CodeInput& c = *stack_.back().code;
+    if (auto* old = impl_->doc->GetElementById("k" + std::to_string(c.key))) old->SetClass("sel", false);
+    c.key = k;
+    if (auto* e = impl_->doc->GetElementById("k" + std::to_string(k))) e->SetClass("sel", true);
 }
 
 void Menu::code_move(int dx, int dy) {
@@ -1261,7 +1303,10 @@ bool Menu::handle_event(const SDL_Event& e) {
             const float d = SDL_GetWindowPixelDensity(impl_->window);
             impl_->ctx->ProcessMouseMove(static_cast<int>(e.button.x * d), static_cast<int>(e.button.y * d), 0);
         }
-        if (e.button.button == SDL_BUTTON_LEFT) impl_->ctx->ProcessMouseButtonDown(0, 0);
+        if (e.button.button == SDL_BUTTON_LEFT) {
+            pressed_ = true, pressed_at_ = SDL_GetTicks();
+            impl_->ctx->ProcessMouseButtonDown(0, 0);
+        }
         else if (e.button.button == SDL_BUTTON_RIGHT) pop();
         return true;
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -1269,7 +1314,11 @@ bool Menu::handle_event(const SDL_Event& e) {
             touch_down_ = false;
             if (touch_dragging_) impl_->ctx->ProcessMouseMove(-1, -1, 0); // (a drag, not a tap: released off every row)
         }
-        if (e.button.button == SDL_BUTTON_LEFT) impl_->ctx->ProcessMouseButtonUp(0, 0);
+        if (e.button.button == SDL_BUTTON_LEFT) {
+            pressed_ = false; // (what the click does is shown at once)
+            impl_->ctx->ProcessMouseButtonUp(0, 0);
+            released();
+        }
         // (a finger lifted: no pointer stays behind. Left where the tap was, it was over a row of the page the tap
         // opened, selecting it: the owner, 2026-12-08, "always the same row position as the last click")
         if (e.button.which == SDL_TOUCH_MOUSEID) impl_->ctx->ProcessMouseMove(-1, -1, 0);
