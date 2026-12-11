@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <utility>
 #include <memory>
 #include <string>
@@ -213,6 +214,7 @@ private:
     void build_text();
     bool text_event(const SDL_Event& e);
     void text_type(const std::string& typed);
+    void select_key(int k); // (a code page's on-screen key)
     bool text_input_on_ = false; // (SDL's text input started for a text page)
 
     std::unique_ptr<Impl> impl_;
@@ -230,6 +232,14 @@ private:
     int selected_ = 0;
     int stick_x_ = 0, stick_y_ = 0; // the left stick's last direction, for its edges
     bool mouse_moved_ = false;      // the mouse moved since the last key or button (a code page: it selects)
+    // A press held (a finger or the left button): what would make the rows again waits until it's let go (released()).
+    bool pressing() const;
+    void released();
+    bool pressed_ = false, refresh_due_ = false;
+    uint64_t pressed_at_ = 0; // (SDL_GetTicks)
+    std::optional<MenuPage> held_page_; // (a replace() meanwhile, of the page then shown: its depth and name)
+    std::size_t held_depth_ = 0;
+    std::string held_name_;
     std::function<bool(const SDL_Event&)> capture_;
     std::string capture_prompt_;
 };

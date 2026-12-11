@@ -6630,6 +6630,45 @@ int main(int argc, char** argv) {
                 to_room();
             }
         }
+        // Tests: SPIKEOUT_TEST_TAPS=SECOND:X:Y,... taps the window there as a finger does (SDL's mouse made from it: moved
+        // there, down, up 120 ms later), each at that second from the game's frame 300 (X and Y of the window, 0-1): the
+        // menu's touches checked with no touch screen (nothing is sent to the system).
+        if (static const char* test_taps = std::getenv("SPIKEOUT_TEST_TAPS"); test_taps && *test_taps && shown_number[0] >= 300) {
+            static const auto from = std::chrono::steady_clock::now();
+            static const char* at = test_taps;
+            static bool down = false;
+            float sec = 0, x = 0, y = 0;
+            int used = 0;
+            if (*at && std::sscanf(at, "%f:%f:%f%n", &sec, &x, &y, &used) == 3) {
+                const float gone = std::chrono::duration<float>(std::chrono::steady_clock::now() - from).count();
+                int ww = 0, wh = 0;
+                SDL_GetWindowSize(window, &ww, &wh);
+                auto mouse = [&](SDL_EventType type) {
+                    SDL_Event m{};
+                    m.type = type;
+                    const float mx = x * static_cast<float>(ww), my = y * static_cast<float>(wh);
+                    if (type == SDL_EVENT_MOUSE_MOTION) {
+                        m.motion.windowID = SDL_GetWindowID(window), m.motion.which = SDL_TOUCH_MOUSEID, m.motion.x = mx, m.motion.y = my;
+                    } else {
+                        m.button.windowID = SDL_GetWindowID(window), m.button.which = SDL_TOUCH_MOUSEID;
+                        m.button.button = SDL_BUTTON_LEFT, m.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN, m.button.clicks = 1;
+                        m.button.x = mx, m.button.y = my;
+                    }
+                    SDL_PushEvent(&m);
+                };
+                if (!down && gone >= sec) {
+                    down = true;
+                    mouse(SDL_EVENT_MOUSE_MOTION), mouse(SDL_EVENT_MOUSE_BUTTON_DOWN);
+                } else if (down && gone >= sec + 0.12f) {
+                    down = false;
+                    mouse(SDL_EVENT_MOUSE_BUTTON_UP);
+                    at += used;
+                    if (*at == ',') ++at;
+                    std::printf("test tap: %.2f,%.2f on %s\n", x, y, menu.is_open() ? menu.top_name().c_str() : "the game");
+                    std::fflush(stdout);
+                }
+            }
+        }
         // Tests: SPIKEOUT_TEST_HOST=SEATS offers a private internet game of that many cabinets from frame 300 and starts
         // it alone at once (players join it in progress), its code printed ("spikeout: test room CODE"); SPIKEOUT_TEST_HOST_LAN=1 a LAN
         // game instead; SPIKEOUT_TEST_LEAVE_AT=FRAME leaves it at that frame (single play goes on).
