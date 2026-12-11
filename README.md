@@ -36,8 +36,17 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 
 ## Latest update
 
-**0.2.0-alpha** ([download and all the details](https://github.com/tastyrepublic/spikeout-recomp/releases/tag/v0.2.0-alpha)),
-the first release of 0.2.0, an alpha: the network changes are big, so please keep **Send reports** on.
+**0.2.1** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)), a small update with fixes:
+
+- **Everyone in a network room needs 0.2.1**: it can't share a room with 0.2.0-alpha.
+- **Widescreen HUD**: the enlarged radar (Start in play) is no longer cut off (issue 49).
+- **Arcade link**: closing the window in a room no longer counts as a crash, and long button labels fit.
+- **Joining a game**: a pause of about 5 seconds when some players joined in the lighter one-board mode is gone.
+- **Problem reports** say much more about what happened and why, so please keep **Send reports** on.
+
+### What 0.2.0 brought
+
+[All the details](https://github.com/tastyrepublic/spikeout-recomp/releases/tag/v0.2.0-alpha):
 
 - **A slow computer no longer slows the whole room** (experimental). It skips drawing first, then watches for a moment
   if it really can't keep up, and comes back by itself.
@@ -53,7 +62,6 @@ the first release of 0.2.0, an alpha: the network changes are big, so please kee
   sliders** (see [below](#new-in-020)).
 - **"Communication error" fixed** on every game from your reports that showed it; an **early crash on Windows** fixed;
   many **room freezes and pauses** fixed, found by testing every case with 2, 3 and 4 players.
-- Everyone in a network room needs 0.2.0-alpha.
 
 Also in the works: **the iPad version**, in testing now; you can sign up for its open test
 ([below](#ipad-version-in-development)).
