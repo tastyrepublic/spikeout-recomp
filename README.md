@@ -36,8 +36,17 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 
 ## Latest update
 
-**0.2.0-alpha** ([download and all the details](https://github.com/tastyrepublic/spikeout-recomp/releases/tag/v0.2.0-alpha)),
-the first release of 0.2.0, an alpha: the network changes are big, so please keep **Send reports** on.
+**0.2.1** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)), a small update with fixes:
+
+- **Everyone in a network room needs 0.2.1**: it can't share a room with 0.2.0-alpha.
+- **Widescreen HUD**: the enlarged radar (Start in play) is no longer cut off (issue 49).
+- **Arcade link**: closing the window in a room no longer counts as a crash, and long button labels fit.
+- **Joining a game**: a pause of about 5 seconds when some players joined in the lighter one-board mode is gone.
+- **Problem reports** say much more about what happened and why, so please keep **Send reports** on.
+
+### What 0.2.0 brought
+
+[All the details](https://github.com/tastyrepublic/spikeout-recomp/releases/tag/v0.2.0-alpha):
 
 - **A slow computer no longer slows the whole room** (experimental). It skips drawing first, then watches for a moment
   if it really can't keep up, and comes back by itself.
@@ -53,7 +62,9 @@ the first release of 0.2.0, an alpha: the network changes are big, so please kee
   sliders** (see [below](#new-in-020)).
 - **"Communication error" fixed** on every game from your reports that showed it; an **early crash on Windows** fixed;
   many **room freezes and pauses** fixed, found by testing every case with 2, 3 and 4 players.
-- Everyone in a network room needs 0.2.0-alpha.
+
+Also in the works: **the iPad version**, in testing now; you can sign up for its open test
+([below](#ipad-version-in-development)).
 
 ### Fixed in 0.2.0
 
@@ -156,6 +167,33 @@ and over the internet only players a few milliseconds apart (in the same city) w
 uses Supermodel's simpler model of the network board, which copes with more distance than the board's own program;
 on every game from your reports that showed the Communication error, it never did.
 
+### iPad version (in development)
+
+<p align="center">
+  <img src="docs/images/ipad-touch.jpg" alt="A fight on an iPad's 4:3 screen with the touch controls: the stick at the bottom left, Shift, Beat, Charge and Jump in a curved row at the bottom right, Coin and Start between them, the menu's button at the top right" width="640">
+  <br><sub>The touch controls (pictured on a PC in the iPad's shape, from the iPad build).</sub>
+</p>
+
+The game is coming to iPad, and is running on test iPads through Apple's TestFlight now:
+
+- **Touch controls made for it:** a stick under your left thumb (it follows your thumb, or stays fixed in place, as
+  you like), the cabinet's four buttons in a gently curved row like the arcade's panel, Coin and Start between them,
+  and the menu behind the button at the top right. A controller or a keyboard works too; the touch buttons hide while
+  one is connected.
+- **The same game:** your own ROM set (copied in with the Files app; no game files are included here either), the
+  same widescreen, picture and sound options.
+- **Online play** through the internet lobby and room codes, in the same rooms as Windows, Linux, Steam Deck and Mac
+  players. Games on your own network (LAN) come once Apple grants the app permission to look for them.
+- **How it runs:** iPadOS doesn't let an app translate a program to native code while it runs, so on iPad the game's
+  program runs through an interpreter, built to give exactly the results of the PC's translation and checked against
+  it.
+- **Still to come:** arranging the buttons where you want them, LAN games, iPhone.
+
+**Join the open test.** When the TestFlight open test starts, its link will be posted in
+[this discussion](https://github.com/tastyrepublic/spikeout-recomp/discussions/50). Click **Subscribe** there to be told (GitHub notifies you when the link is posted);
+saying which iPad you have helps too. No email address needed: TestFlight's public link lets anyone join through the
+TestFlight app. You'll need iPadOS 16.4 or later and your own `spikeofe.zip`.
+
 ### Understanding the whole game
 
 Work is underway on understanding every part of the game's own program: a full map of its code, with the names SEGA
@@ -196,6 +234,7 @@ translation is checked against the project's own ahead-of-time build by recordin
 | Windows 10 / 11 (64-bit) | Working |
 | Linux / Steam Deck (x86-64) | Working; built in Valve's Steam Runtime SDK, for Linux from about 2020 on; players run it on Steam Decks (SteamOS), still being tested by them through the automatic reports |
 | macOS 13.3 or later (Apple silicon and Intel) | Working on players' Apple silicon Macs, including network play; still being tested by them through the automatic reports (Intel Macs: please report how they run) |
+| iPad (iPadOS 16.4 or later) | In development: on test iPads through TestFlight, touch controls and online play; an open test is coming (see [iPad version](#ipad-version-in-development)) |
 
 **This is a preview.** Please report anything that looks or plays differently from the arcade: see
 [Reporting a problem](#reporting-a-problem).
@@ -501,11 +540,12 @@ asked about network play only, it asks once more, because it now covers more.) I
 
 What's protected:
 
-- The numbers and controller layouts carry no names and no internet addresses. Everything else (the recordings, the presses, logs) is
+- The numbers and controller layouts carry no names and no internet addresses. How busy your PC is goes with them (its
+  processor's use and speed, battery or plugged in, power saving): which programs you run is never looked at. Everything else (the recordings, the presses, logs) is
   locked before it leaves your PC, so that only the project can open it.
 - Nothing is sent while you play; the game never waits for it. It goes after the game ends, a little at a time.
 - You can change your answer at any time: **Esc > Game > Send reports** (or Network play > Send reports). With it off, problems are still
-  saved on your PC (the newest ten, in `saves/`), for Report a problem.
+  saved on your PC (the newest twelve, in `saves/`), for Report a problem.
 
 Every report helps: most of the network fixes so far came from a game that went wrong and could be replayed.
 
@@ -525,7 +565,8 @@ Every report helps: most of the network fixes so far came from a game that went 
   part of the downloads)
 - Maybe direct connections by address
 - The menu in Chinese and Japanese
-- Later: Android, iOS, Xbox, Switch (one player)
+- iPad: in development, an open TestFlight test coming (see [iPad version](#ipad-version-in-development))
+- Later: iPhone, Android, Xbox, Switch (one player)
 
 ## FAQ
 

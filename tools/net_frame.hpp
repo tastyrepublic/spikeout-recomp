@@ -4,6 +4,7 @@
 #pragma once
 
 #include "board_backup.hpp"
+#include "game_history.hpp"
 #include "games/games.hpp"
 #include "games/spikeofe_hooks.hpp"
 #include "input_table.hpp"
@@ -822,6 +823,7 @@ public:
         std::printf("%s: this PC takes %.1f ms a frame (a frame is %.1f) and the room ran at %.2fx the game's speed, %d measures of "
                     "%.1f s in a row, at frame %llu: too slow for the room, stepping aside\n",
                     tag, ms, budget, room_speed, kMeasures, secs, static_cast<unsigned long long>(frame));
+        history::say("too slow for the room: %.1f ms a frame, the room at %.2fx: stepping aside", ms, room_speed);
         return true;
     }
     static constexpr int kMeasures = 2;
@@ -1116,6 +1118,9 @@ inline void auto_board_said(AutoBoard::Verdict v, double ms, double every_ms, co
     else if (v != AutoBoard::Verdict::none)
         std::printf("%s: one board takes %.2f ms a frame here (every board %.2f): %s\n", tag, ms, every_ms,
                     v == AutoBoard::Verdict::kept ? "kept" : "every board again, for the rest of the game");
+    if (v == AutoBoard::Verdict::one_board) history::say("one board wanted: every board takes %.1f ms a frame", ms);
+    else if (v == AutoBoard::Verdict::kept) history::say("one board kept: %.1f ms a frame (every board %.1f)", ms, every_ms);
+    else if (v != AutoBoard::Verdict::none) history::say("every board wanted again: one board takes %.1f ms a frame (every board %.1f)", ms, every_ms);
 }
 
 // Joined in progress, the cabinet taken: still short of the frame it is ours from (the authority chose it ahead of its
@@ -1340,6 +1345,7 @@ struct CatchUp {
                             "where we'll be in %.0f s (the others play on)\n",
                             tag, rate / game, static_cast<unsigned long long>(front - frame), so_far,
                             static_cast<unsigned long long>(take_at), seconds + 1.0);
+                history::say("seat asked for: catching up at %.2fx, %.0f s from it", rate / game, seconds + 1.0);
                 return finish("asked", spectating, frame, so_far);
             }
         }
@@ -1413,6 +1419,7 @@ struct CatchUp {
         std::printf("%s: watching, this PC keeps up now: %.1f ms a frame over %llu frames (%.1f s; a frame is %.1f): our seat "
                     "asked for by the catch-up's rules\n",
                     tag, ms, static_cast<unsigned long long>(n), secs, budget);
+        history::say("watching: this PC keeps up now, %.1f ms a frame", ms);
     }
     bool need_pace = false, paced = false; // (watching: this PC's pace to prove first; proved)
     double last_pace_ms = 0;               // (the last measure's, for the progress line)
@@ -1488,6 +1495,7 @@ private:
                         "for from frame %llu, where we'll be in %.0f s (the others play on)\n",
                         tag, rate / game, room_rate / game, static_cast<unsigned long long>(behind), so_far,
                         static_cast<unsigned long long>(take_at), seconds + 1.0);
+            history::say("seat asked for: catching up at %.2fx (the room %.2fx), %.0f s from it", rate / game, room_rate / game, seconds + 1.0);
             return finish("asked", false, frame, so_far);
         }
         if (std::chrono::duration<double>(now - run_at).count() <= 5) {
@@ -1503,6 +1511,8 @@ private:
             std::printf("%s: not gaining on the room (%llu frames behind it, %.2fx against its %.2fx over the last %.0f s): "
                         "watching until this PC keeps up (the seat kept, the room plays on)\n",
                         tag, static_cast<unsigned long long>(behind), rate / game, room_rate / game, window);
+            history::say("not gaining on the room: %.2fx against its %.2fx, %llu frames behind", rate / game, room_rate / game,
+                         static_cast<unsigned long long>(behind));
         }
         waiting = may_take ? "watching: not gaining on the room"
                            : (last_pace_ms > 0 ? "watching: this PC not keeping up yet (" + std::to_string(static_cast<int>(last_pace_ms + 0.5)) + " ms a frame)"
@@ -1512,6 +1522,7 @@ private:
             fresh_asked = true;
             std::printf("%s: watching, %llu frames (%.0f s) behind the room: its boards asked for again\n", tag,
                         static_cast<unsigned long long>(behind), static_cast<double>(behind) / game);
+            history::say("watching, %llu frames behind: the boards asked for again", static_cast<unsigned long long>(behind));
             net.session().ask_fresh_state();
         }
         return false;
@@ -1578,6 +1589,7 @@ struct SeatPromise {
         if (session.take_cancelled()) {
             samples.clear();
             std::printf("%s: our cabinet not taken after all: catching up, watching until this PC keeps up (the seat kept)\n", tag);
+            history::say("seat not taken after all: watching again");
             return true;
         }
         const uint64_t seat = session.seat_from();
@@ -1617,6 +1629,7 @@ struct SeatPromise {
         std::printf("%s: our cabinet's frame %llu out of reach: we'd be there in %.1f s at %.2fx, the room in %.1f s at %.2fx: %s\n",
                     tag, static_cast<unsigned long long>(seat), ours, rate / game, theirs, room_rate / game,
                     at ? ("asked from " + std::to_string(at)).c_str() : "not gaining, asked not to take it after all");
+        history::say("seat out of reach: us at %.2fx, the room at %.2fx: %s", rate / game, room_rate / game, at ? "asked for later" : "given up for now");
         if (session.postpone_seat(at, frame, rate)) next_ask = now + std::chrono::seconds(2), samples.clear();
         return false;
     }
@@ -1768,6 +1781,7 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
                          // for with its next backup, so the next "my backup" answer is one we can load)
                 std::printf("%s: board %zu's backup of frame %llu not here: its whole board asked for next\n", tag, seat,
                             (unsigned long long)frame);
+                history::say("seat %zu's cabinet state can't be used: asked for whole", seat + 1);
                 net->session().want_backup(static_cast<uint8_t>(seat));
                 return std::nullopt;
             }
@@ -1777,6 +1791,8 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
         std::printf("%s: board %zu's state for frame %llu%s: waited %.1f ms for it, unpacked in %.1f ms\n", tag, seat,
                     (unsigned long long)frame, backup ? " (its backup)" : "", std::chrono::duration<double, std::milli>(t1 - t0).count(),
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+        history::say("seat %zu's cabinet state loaded%s, waited %.0f ms for", seat + 1, backup ? " (its backup)" : " (whole)",
+                     std::chrono::duration<double, std::milli>(t1 - t0).count());
         return board;
     };
     s.rewind_link = [ring = u.ring](std::size_t seat, const one_board::RemoteBoard& b) {

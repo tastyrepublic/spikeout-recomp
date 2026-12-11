@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(spikeout-recomp
-    VERSION 0.2.0
+    VERSION 0.2.1
     DESCRIPTION "Static recompilation of Sega Model 3 Spikeout"
     LANGUAGES CXX)
 
@@ -825,7 +825,8 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_snapshots.cpp
         tests/test_state_load.cpp
         tests/test_delay.cpp
-        tests/test_install.cpp)
+        tests/test_install.cpp
+        tests/test_reports.cpp)
     target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install spikeout_warnings)
     if(SPIKEOUT_GPU)
         target_sources(spikeout_tests PRIVATE tests/test_gpu.cpp)

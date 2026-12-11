@@ -5,18 +5,23 @@
 // Kinds: desync (this machine's boards differ from another's), node (a made packet differs from its real one: one board a
 // PC), hang (the game stood still kHangSeconds), stall (a frame over kStallMs late), crash (the run before crashed),
 // startup (the start stood still: Watchdog::set_step), hang-alone (a hang in a game alone, no network game), join (a
-// joiner or spectator still catching up after 20 s: tools/net_frame.hpp CatchUp::on_stuck, what holds it).
+// joiner or spectator still catching up after 20 s: tools/net_frame.hpp CatchUp::on_stuck, what holds it), slow (a minute
+// under 90% of the arcade's speed), watching (this PC put out of play, too slow for the room), watching-stuck (still so
+// 30 s on).
 // In the zip: problem.txt (what, when, the counts), the log's last lines, the newest network game's recording
 // (saves/net-game-*.inputs and .state), and for a hang every thread's stack (hang-stacks.txt; Windows: hang.dmp too).
 // Report a problem takes the newest few in (tools::report::make_report); part 2 sends them by itself if the player
 // allows it.
 //
 // Never on the game thread's time: note() only queues (a lock and a push); a thread of its own packs, locks and writes.
-// At most one a kind every kSpacing seconds, kMaxRun a run; the newest kKeep kept.
+// How many: tools/problem_limits.hpp; the newest kKeep kept. In each too: history.txt, the game every ten seconds and every
+// change of how it ran (tools/game_history.hpp).
 #pragma once
 
+#include "game_history.hpp"
 #include "net/event_log.hpp"
 #include "player_report.hpp"
+#include "problem_limits.hpp"
 #include "report_lock.hpp"
 
 #include <algorithm>
@@ -52,9 +57,8 @@ namespace tools::problems {
 
 constexpr int kHangSeconds = 10;
 constexpr int64_t kStallMs = 1000;
-constexpr int kSpacing = 60;
-constexpr int kMaxRun = 10;
-constexpr std::size_t kKeep = 10;
+constexpr std::size_t kKeep = 12;
+constexpr std::size_t kMostSent = 24u << 20; // (a bundle the lobby takes: lobby/src/index.js LOCKED)
 
 // What problem.txt says besides the kind: a line each.
 struct Note {
@@ -86,6 +90,18 @@ inline void keep_join_state(uint64_t frame, std::span<const uint8_t> packed) {
     k.frame = frame, k.packed = std::move(bytes);
 }
 
+// The kind in a bundle's name, "problem-<date>-<time>-<kind>.zip.locked" (a "-after" as its kind).
+inline std::string kind_of(const std::string& name) {
+    std::string kind = name.substr(0, name.find(".zip"));
+    for (int dashes = 0; dashes < 3; ++dashes) {
+        const auto at = kind.find('-');
+        if (at == std::string::npos) return {};
+        kind.erase(0, at + 1);
+    }
+    if (kind.ends_with("-after")) kind.resize(kind.size() - 6);
+    return kind;
+}
+
 class Saver {
 public:
     // `folder`: the data folder (with its slash); `about`: the version and what the window knows; `counts`: the game's
@@ -106,15 +122,12 @@ public:
         wake_.notify_all();
         if (thread_.joinable()) thread_.join();
     }
-    // From any thread, cheap: a problem to save (dropped if one of its kind was saved within kSpacing seconds).
+    // From any thread, cheap: a problem to save (dropped past the Limits).
     void note(Note n) {
         const auto now = std::chrono::steady_clock::now();
         {
             std::lock_guard guard(lock_);
-            if (!thread_.joinable() || saved_ >= kMaxRun) return;
-            auto& last = last_[n.kind];
-            if (last.time_since_epoch().count() && now - last < std::chrono::seconds(kSpacing)) return;
-            last = now, ++saved_;
+            if (!thread_.joinable() || !limits_.take(n.kind, now)) return;
             queue_.push_back(std::move(n));
         }
         wake_.notify_all();
@@ -134,6 +147,11 @@ public:
     std::map<std::string, int> counts_by_kind() const {
         std::lock_guard guard(lock_);
         return seen_;
+    }
+    // Noticed and not saved (the Limits), by kind.
+    std::map<std::string, int> dropped_by_kind() const {
+        std::lock_guard guard(lock_);
+        return limits_.dropped();
     }
 
 private:
@@ -190,6 +208,7 @@ private:
         for (const std::string& line : report::last_lines()) lines += line + "\n";
         files.push_back({"log-last-lines.txt", report::detail::scrubbed(lines)});
         if (!n.stacks.empty()) files.push_back({"hang-stacks.txt", n.stacks});
+        if (const std::string h = history::History::get().text(); !h.empty()) files.push_back({"history.txt", report::detail::scrubbed(h)});
         // (the network's last minutes, when each player's inputs came: net/event_log.hpp; gamerun --net-arrivals)
         if (const std::string ev = net::events::text(); !ev.empty()) files.push_back({"net-events.txt", report::detail::scrubbed(ev)});
         if (!n.dump.empty()) files.push_back({"hang.dmp", std::string(n.dump.begin(), n.dump.end())});
@@ -215,6 +234,7 @@ private:
             std::lock_guard guard(k.lock);
             if (!k.packed.empty()) files.push_back({"join-state-" + std::to_string(k.frame) + ".state", k.packed});
         }
+        fit(files, kMostSent - (256u << 10));
         // (zipped, then locked whole: the recording's state holds pieces of the ROM, the dump this computer's memory)
         const std::string base = "problem-" + report::detail::stamp() + "-" + n.kind;
         const fs::path zip = report::detail::utf8(folder_ + "saves/" + base + ".zip");
@@ -234,13 +254,19 @@ private:
         }
         prune();
     }
-    void prune() { // (the newest kKeep)
+    // (the newest kKeep; those sent already go first, then the kinds that say less)
+    void prune() {
         namespace fs = std::filesystem;
         std::vector<fs::path> all;
         std::error_code ec;
         for (const auto& f : fs::directory_iterator(report::detail::utf8(folder_ + "saves/"), ec))
             if (f.path().filename().string().rfind("problem-", 0) == 0) all.push_back(f.path());
-        std::sort(all.begin(), all.end());
+        const std::string sent = report::detail::read_all(report::detail::utf8(folder_ + "saves/sent.txt"));
+        auto rank = [&](const fs::path& f) {
+            const std::string name = f.filename().string();
+            return sent.find(name + "\n") != std::string::npos ? 0 : important(kind_of(name)) ? 2 : 1;
+        };
+        std::sort(all.begin(), all.end(), [&](const fs::path& a, const fs::path& b) { return std::pair(rank(a), a) < std::pair(rank(b), b); });
         while (all.size() > kKeep) fs::remove(all.front(), ec), all.erase(all.begin());
     }
 
@@ -250,9 +276,8 @@ private:
     std::condition_variable wake_;
     std::deque<Note> queue_;
     std::vector<std::pair<std::chrono::steady_clock::time_point, Note>> later_; // (saved again: kAfter)
-    std::map<std::string, std::chrono::steady_clock::time_point> last_;
+    Limits limits_;
     std::map<std::string, int> seen_;
-    int saved_ = 0;
     bool stop_ = false;
     std::thread thread_;
 };
@@ -543,11 +568,11 @@ inline std::string json_text(const std::string& s) {
 }
 
 // A game's numbers kept to send: `json` an object's text (no addresses, no names: what the game measured).
-inline void keep_stats(const std::string& folder, const std::string& json) {
+inline void keep_stats(const std::string& folder, const std::string& json, const std::string& what = "stats") {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(report::detail::utf8(folder + "saves/outbox/"), ec);
-    const std::string path = folder + "saves/outbox/stats-" + report::detail::stamp() + ".json";
+    const std::string path = folder + "saves/outbox/" + what + "-" + report::detail::stamp() + ".json";
     if (std::FILE* f = report::detail::open(path, "wb")) {
         std::fwrite(json.data(), 1, json.size(), f);
         std::fclose(f);
@@ -632,7 +657,7 @@ private:
         std::vector<fs::path> waiting;
         for (const auto& e : fs::directory_iterator(report::detail::utf8(folder + "saves/outbox/"), ec)) waiting.push_back(e.path());
         std::sort(waiting.begin(), waiting.end());
-        for (const fs::path& p : waiting) { // (stats-*.json a game's numbers, pad-*.json a pad's layout, inputs-*.locked its seats' presses)
+        for (const fs::path& p : waiting) { // (stats-*.json a game's numbers, history-*.json its history, pad-*.json a pad's layout, inputs-*.locked its seats' presses)
             if (!go()) return;
             const bool presses = p.filename().string().rfind("inputs-", 0) == 0;
             if (!upload(presses ? "inputs" : "stats", report::detail::read_all(p), presses ? "application/octet-stream" : "application/json"))
@@ -641,13 +666,18 @@ private:
         }
         const std::string list = folder + "saves/sent.txt";
         std::string sent = report::detail::read_all(report::detail::utf8(list));
-        for (const fs::path& p : newest(folder, kKeep)) {
+        std::vector<fs::path> bundle = newest(folder, kKeep); // (the newest first, the kinds that say most before the rest)
+        std::stable_partition(bundle.begin(), bundle.end(), [](const fs::path& p) { return important(kind_of(p.filename().string())); });
+        for (const fs::path& p : bundle) {
             const std::string name = p.filename().string();
             if (sent.find(name + "\n") != std::string::npos) continue;
             if (!everything && (name.find("-startup.") != std::string::npos || name.find("-hang-alone.") != std::string::npos)) continue;
             if (!go()) break;
             const std::string bytes = report::detail::read_all(p);
-            if (bytes.empty() || bytes.size() > (24u << 20)) continue;
+            if (bytes.empty() || bytes.size() > kMostSent) {
+                std::printf("reports: %s not sent: %s\n", name.c_str(), bytes.empty() ? "it can't be read" : "too big");
+                continue;
+            }
             if (!upload("problem", bytes, "application/octet-stream")) break;
             sent += name + "\n", ++bundles;
             if (std::FILE* f = report::detail::open(list, "ab")) {

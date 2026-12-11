@@ -15,6 +15,7 @@
 // thrown, stopped() as a board stops.
 #pragma once
 
+#include "game_history.hpp"
 #include "game_setup.hpp"
 #include "runtime/commboard.hpp"
 #include "input_table.hpp"
@@ -810,6 +811,7 @@ public:
                             settings_.run_again_from(want + 1);
                             say("board %zu: its shadow's state for frame %llu came at frame %llu: every board back to it\n",
                                         m.index, (unsigned long long)want, (unsigned long long)f);
+                            history::say("seat %zu's cabinet state came %.1f s late", m.index + 1, static_cast<double>(f - want) / history::kHz);
                         } else if (last && !parting) {
                             // (asked again here, a little later: the rules ask only for their own reasons, and a shadow
                             // wanted for a player parting (or stepping aside) was then waited for by nobody, the room
@@ -817,6 +819,7 @@ public:
                             const uint64_t again = settings_.ask_at ? settings_.ask_at(m.index, f + kAskAhead) : f + kAskAhead;
                             say("board %zu: no state of it came from its machine for frame %llu: asked again for frame %llu\n",
                                 m.index, (unsigned long long)want, (unsigned long long)again);
+                            history::say("seat %zu's cabinet state didn't come: asked for again", m.index + 1);
                             {
                                 std::lock_guard guard(lock_);
                                 late_.erase(m.index), remote_frames_[m.index] = again;
@@ -836,6 +839,7 @@ public:
                         // asked of a machine gone for good, the spectator standing 25 s, net-cases g16o, 2026-11-29)
                         say("board %zu: its shadow's state for frame %llu not loaded: the boards didn't go back to it\n", m.index,
                             (unsigned long long)want);
+                        history::say("seat %zu's cabinet state given up", m.index + 1);
                         std::lock_guard guard(lock_);
                         late_.erase(m.index), remote_frames_.erase(m.index);
                         want = ~0ull;
