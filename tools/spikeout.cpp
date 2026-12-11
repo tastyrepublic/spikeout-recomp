@@ -100,6 +100,7 @@
 #include "runtime/real3d_interp.hpp"
 #include "game_setup.hpp"
 #include "game_thread.hpp"
+#include "game_history.hpp" // (a network game's timeline and changes, for the reports)
 #include "recording.hpp"
 #include "png_write.hpp"
 #include "arcade_settings.hpp"
@@ -119,6 +120,7 @@
 #include "player_report.hpp" // (spikeout.log, crash reports, Report a problem)
 #include "pad_layouts.hpp"   // (layouts for pads and sticks SDL has none for: the community database, a generic one)
 #include "net_record.hpp"    // (a network game recorded: its state and every seat's inputs, gamerun --net-replay)
+#include "pc_condition.hpp"   // (how busy this PC is, for the reports)
 #include "problem_report.hpp" // (problems noticed in network play: a locked bundle each, a hang watchdog)
 #include "ui/assets.hpp" // (the app's icon)
 #ifdef SPIKEOUT_JIT
@@ -1637,6 +1639,11 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
                 }
                 if (change != Change::none) std::fflush(stdout);
             }
+            // (a report's history: the frame's work and drawing, watching too; one board: the shown board's own work)
+            if (paced_known || (shared.watching && !quiet))
+                tools::history::frames().add(std::max(0.0, frame_work_ms - frame_ran_ms) +
+                                                 (shared.one_board_frame.load() != ~0ull ? auto_board.last_work_ms(shown) : auto_board.busiest_last_ms()),
+                                             draw_ms);
             paced_known = false;
             static const bool no_skip = std::getenv("SPIKEOUT_NO_FRAME_SKIP") != nullptr; // (tests: measured, never skipped)
             skip_this = frame_skip.skip_next() && !unseen && !no_skip;
@@ -2711,7 +2718,7 @@ std::string on_off(bool on) { return on ? "On" : "Off"; }
 constexpr const char* kSendReportsText =
     "Any problem the game notices (a crash, the game or its start standing still, network games out of step) is sent to the "
     "project with what's needed to find its cause (the logs, the stacks, a network game's recording), locked so only the "
-    "project can open them; and after each network game, its numbers (speed, delay, rollbacks, how long datagrams take) "
+    "project can open them; and after each network game, its numbers (speed, delay, rollbacks, how long datagrams take, how busy this PC is) "
     "and buttons; and a controller's layout if you set it up yourself. The numbers carry no names or internet addresses. "
     "It helps find and fix problems we can't see here.";
 
@@ -3403,6 +3410,12 @@ int main(int argc, char** argv) {
         ~Unshare() { p = nullptr; }
     } unshare{report_shared};
     shared.problems = &problems, shared.watchdog = &watchdog;
+    tools::history::History::get().start(tools::report::detail::utf8(report_folder + "last-game.txt"), [] {
+        return [w = std::make_shared<tools::PcWatch>()] { return w->sample(); };
+    });
+    struct EndHistory { // (its thread ended before anything it might say things to)
+        ~EndHistory() { tools::history::History::get().stop(); }
+    } end_history;
     // A crash of the run before: a bundle too, with its report and dump.
     if (!last_crash.empty()) {
         tools::problems::Note n{"crash", "the run before crashed: " + last_crash, 0, {}, {}, {}};
@@ -3950,6 +3963,33 @@ int main(int argc, char** argv) {
     const uint64_t direct_build = tools::direct_build_id(tools::build_id(roms, tools::game_functions().size(), nullptr));
     // (the network game's start, for its numbers when it ends: tools/problem_report.hpp, part 2)
     std::chrono::steady_clock::time_point net_game_began{};
+    // (the game as it goes, once a second, for a report's history: tools/game_history.hpp; this window's thread)
+    auto history_sample = [&] {
+        tools::history::Sample s;
+        s.frame = shared.shown_frame.load();
+        s.rerun = shared.rollback ? shared.rollback->frames_again() : 0;
+        s.sent = net::traffic::sent.load(), s.got = net::traffic::received.load();
+        s.one_board = shared.one_board_frame.load() != ~0ull, s.catching_up = shared.catching_up || shared.to_seat;
+        s.watching = shared.watching && !shared.spectating, s.frame_skip = shared.frame_skip, s.spectating = shared.spectating;
+        s.delay = static_cast<int>(shared.input_delay.load());
+        if (netgame) {
+            // (the player furthest behind this PC, as NetPlay::room_frame places each: over kBehind frames, the one the
+            // time sync slows this PC for)
+            constexpr double kBehind = 3, kMs = 1000.0 / recomp::FrameTiming::kRefreshHz;
+            double least = static_cast<double>(s.frame) - kBehind;
+            const auto t = netgame->session().timing();
+            for (std::size_t i = 0; i < t.size() && i < s.ping.size(); ++i) {
+                s.ping[i] = t[i].rtt;
+                if (i == shared.local || !t[i].playing || t[i].own == 0 || t[i].own_age_ms < 0) continue;
+                const double game = static_cast<double>(t[i].own) + ((t[i].rtt > 0 ? t[i].rtt / 2.0 : 0.0) + t[i].own_age_ms) / kMs -
+                                    (t[i].delay > 0 ? t[i].delay : 0);
+                if (game < least) least = game, s.behind_seat = static_cast<int>(i);
+            }
+        }
+        int percent = -1;
+        if (SDL_GetPowerInfo(nullptr, &percent) == SDL_POWERSTATE_ON_BATTERY) s.battery = percent;
+        return s;
+    };
     uint64_t net_game_first_frame = 0;
     uint64_t net_sync_from[3] = {}; // (time sync's counts at the game's start: slowed, sooner, unpaced)
     std::string net_notice; // (a line where the room's was, for a while: the host closed it)
@@ -4352,6 +4392,7 @@ int main(int argc, char** argv) {
         net_game_began = std::chrono::steady_clock::now(), net_game_first_frame = shared.shown_frame.load();
         shared.net_frames = 0, shared.net_stutters = 0, shared.net_worst_ms = 0;
         shared.room_id = netgame->session().session_id();
+        tools::history::History::get().game_began(tools::hex64(shared.room_id.load()), history_sample());
         shared.areas_seen[0] = 0, shared.areas_seen[1] = 0, shared.stage_ids_seen = 0;
         net_sync_from[0] = shared.sync_slowed, net_sync_from[1] = shared.sync_sooner, net_sync_from[2] = shared.sync_free;
         if (shared.spectating)
@@ -4432,17 +4473,33 @@ int main(int argc, char** argv) {
         }
         // (each catch-up this game, as it ended: player or spectator, how, how long, from how far, how fast; restarts:
         // a spectator's Left/Right starting it again)
-        j += ",\"joins\":" + tools::net_frame::JoinLog::get().take_json();
+        // (the lobby takes 8192 bytes: a game of very many joins goes without them)
+        const std::string joins = tools::net_frame::JoinLog::get().take_json();
+        j += ",\"joins\":" + (joins.size() <= 3500 ? joins : std::string("[]"));
         j += ",\"node_check\":" + json_text(netgame->play->node_check().report()) + ",\"problems\":{";
         bool first = true;
         for (const auto& [kind, n] : problems.counts_by_kind()) j += (first ? "" : ",") + json_text(kind) + ":" + std::to_string(n), first = false;
-        return j + "}}";
+        j += "},\"problems_not_kept\":{";
+        first = true;
+        for (const auto& [kind, n] : problems.dropped_by_kind()) j += (first ? "" : ",") + json_text(kind) + ":" + std::to_string(n), first = false;
+        return j + "}" + tools::history::History::get().summary_json() + "}";
     };
-    auto net_leave = [&] {
+    // (kept to send: the numbers, and the game's history, a line of its own with the same room: tools/game_history.hpp)
+    auto keep_game_reports = [&] {
+        tools::problems::keep_stats(report_folder, game_stats());
+        tools::problems::keep_stats(report_folder,
+                                    tools::history::History::get().json("\"version\":" + tools::problems::json_text(net::kVersion) + ",\"room\":" +
+                                                                        tools::problems::json_text(tools::hex64(shared.room_id.load())) +
+                                                                        ",\"seat\":" + std::to_string(shared.spectating ? 0 : shared.local + 1) +
+                                                                        ",\"host\":" + (netgame->host ? "true" : "false")),
+                                    "history");
+    };
+    auto net_leave = [&](const char* why = "left") {
         if (!netgame) return;
+        if (netgame->running) tools::history::History::get().game_ended(why);
         watchdog.arm(false); // (the boards stopped and set up again below: no frames meanwhile)
         netgame->play->on_problem(nullptr);
-        if (netgame->running && settings.send_reports >= 1 && (!test_run || report_test)) tools::problems::keep_stats(report_folder, game_stats());
+        if (netgame->running && settings.send_reports >= 1 && (!test_run || report_test)) keep_game_reports();
         parting();
         netgame->session().leave();
         net::events::record_to(""); // (the game's timeline file finished: NAME.events beside its recording)
@@ -7034,7 +7091,7 @@ int main(int argc, char** argv) {
         if (netgame && (!netgame->running || shared.spectating) && !netgame->host && netgame->session().room_closed()) {
             const bool watched = shared.spectating;
             const bool watch_waiting = !watched && netgame->spectator; // (let in, the game not here yet: issue #9)
-            net_leave();
+            net_leave("the host closed the room");
             net_notice = watched ? "THE GAME YOU WATCHED ENDED"
                          : watch_waiting ? "COULDN'T WATCH: THE HOST STOPPED ANSWERING"
                                          : "THE HOST CLOSED THE ROOM";
@@ -7242,6 +7299,15 @@ int main(int argc, char** argv) {
         // The host left the game in progress and this machine hosts the room
         // now (host migration): on the internet, the room listed again under
         // its code (the lobby still knows it), so the others can join it.
+        // (a report's history: a sample a second; this PC put out of play, too slow for the room, and still out of it 30 s
+        // on: a bundle each)
+        if (static auto sampled = now; netgame && netgame->running && now - sampled >= std::chrono::seconds(1)) {
+            sampled = now;
+            const auto found = tools::history::History::get().sample(history_sample());
+            const uint64_t at = shared.shown_frame.load();
+            if (found.went_watching) problems.note("watching", "this PC couldn't keep up with the room: watching, its seat kept (" + tools::history::History::get().lately() + ")", at);
+            if (found.stuck_watching) problems.note("watching-stuck", "still watching after 30 s, its seat not back (" + tools::history::History::get().lately(3) + ")", at);
+        }
         // A network game running slow (the owner, 2026-11-13: a room that crawls saves nothing, yet that's what the slow-PC
         // work needs): each minute, the frames shown; under 90% of the arcade's pace, a "slow" problem bundle (its
         // timeline: time sync's decisions, each player's lateness), at most one a minute and ten a run (the saver's).
@@ -7259,10 +7325,11 @@ int main(int argc, char** argv) {
                 const uint64_t frames = shared.net_frames.load() - slow_frames_from;
                 const double rate = static_cast<double>(frames) / secs;
                 if (rate < 0.9 * recomp::FrameTiming::kRefreshHz) {
-                    char what[160];
-                    std::snprintf(what, sizeof what, "the game ran slow: %.1f frames a second over the last minute (the arcade's %.2f)",
+                    char pace[160];
+                    std::snprintf(pace, sizeof pace, "the game ran slow: %.1f frames a second over the last minute (the arcade's %.2f): ",
                                   rate, recomp::FrameTiming::kRefreshHz);
-                    std::printf("problem: %s\n", what);
+                    const std::string what = pace + tools::history::History::get().lately();
+                    std::printf("problem: %s\n", what.c_str());
                     problems.note("slow", what, shared.shown_frame.load());
                 }
                 slow_from = now, slow_frames_from = shared.net_frames.load();
@@ -8147,7 +8214,8 @@ int main(int argc, char** argv) {
     if (!report_test) net::report::cancel_uploads();
     // (closed in a network game: its numbers and inputs kept to send at the next start, if the player said yes)
     const bool keep_reports = netgame && netgame->running && settings.send_reports >= 1 && (!test_run || report_test);
-    if (keep_reports) tools::problems::keep_stats(report_folder, game_stats());
+    if (netgame && netgame->running) tools::history::History::get().game_ended("closed the game");
+    if (keep_reports) keep_game_reports();
     if (netgame) parting(), netgame->session().leave();
     stop_games();
     // (still in an arcade link room (not started: a started game asks "Leave the game?" first, direct_end): left as the

@@ -724,6 +724,7 @@ struct Session::Impl {
     Clock::time_point sent_shown{};
     void send_raw(const Address& to, std::span<const uint8_t> data) {
         const auto now = Clock::now();
+        traffic::sent.fetch_add(data.size() + 28, std::memory_order_relaxed);
         static const bool debug = std::getenv("SPIKEOUT_NET_DEBUG") != nullptr;
         if (debug) {
             sent_bytes[data.size() > 3 ? data[3] : 255] += data.size() + 28;
@@ -2861,6 +2862,7 @@ struct Session::Impl {
             // (now the download of the simulated line, src/net/test_line.hpp, its speed and queue too)
             while (auto d = socket.receive()) {
                 ++datagrams_in, ++read;
+                traffic::received.fetch_add(d->data.size() + 28, std::memory_order_relaxed);
                 if (line_down.any()) {
                     if (const auto due = line_down.pass(d->data.size(), Clock::now())) held_in.push_back({*due, std::move(*d)});
                 } else

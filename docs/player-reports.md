@@ -82,7 +82,23 @@ In the zip: problem.txt (what, the frame, the version, this computer, input dela
 lines (scrubbed), hang-stacks.txt / hang.dmp, and the newest network game's recording (saves/net-game-*.inputs and
 .state, gamerun --net-replay). Report a problem takes the newest three in. gamerun prints "problem: KIND at frame N" for
 the same (tests). Never on the game's time: note() queues; a thread of its own waits 200 ms for the log, zips, locks and
-writes. At most one a kind a minute, ten a run, the newest ten kept.
+writes. At most one a kind a minute, two or three a kind a run, fourteen in all, seven of them the kinds that say less (node,
+slow, stall, join): the others (hang, desync, comm-error, crash, watching) always have places left (tools/problem_limits.hpp;
+ten in all before: a run's first ten packet checks and slow minutes used them up, and what came an hour later, a player
+put out of play, saved nothing: issue 51, 2026-12-10). The newest twelve kept, those sent already let go first. A bundle
+over the lobby's 24 MB has its network timeline's middle cut out (it was never sent before).
+
+Since 2026-12-11, a network game's history (tools/game_history.hpp): a line every ten seconds (the speed, this PC's work
+and drawing a frame, the boards run here, the input delay, frames run again, what is sent and received, each player's round
+trip, which seat this PC waits for, the processor's use and speed, power saving, battery) and every change with why (one
+board on and off, stepping aside, watching, catching up, each cabinet's state come, late or asked for again, how the game
+ended), and the game before it (the same room or not, how it ended, how long before). history.txt in every bundle; with
+each game's numbers a line of its own ("kind":"history", the same "room"), and in the numbers themselves "ended",
+"watching", "work_ms", "slow_seconds", "slow_why" and "before". Two new kinds of problem: watching (this PC too slow for the
+room, put out of play) and watching-stuck (still so 30 s on). "slow" says whose fault: this PC's work, or the seat it waits
+for. Seats by number, no names; nothing sent to the other players. Its cost: 0.01 microseconds a frame, 0.03 a second, a
+thread of its own 0.07 ms every ten seconds. (Windows counts a program's own processor time low on some PCs: "this game"
+there is a hint, "processor" and "work" the measures.)
 A one-board machine records its games too: the recording starts as the game does (and again after being put back in
 step), while every board still runs whole, before the hand-over to one board (checked in the owner's four games of
 2026-11-11, all one board: each recorded). Its replay (gamerun --net-replay) runs every board whole: the game the

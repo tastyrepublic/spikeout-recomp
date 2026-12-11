@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -206,3 +207,8 @@ inline void record_to(const std::string& path) {
 }
 
 } // namespace net::events
+
+namespace net::traffic {
+// What the network has sent and received so far, bytes with their headers (a report's history: tools/game_history.hpp).
+inline std::atomic<uint64_t> sent{0}, received{0};
+} // namespace net::traffic

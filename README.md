@@ -532,11 +532,12 @@ asked about network play only, it asks once more, because it now covers more.) I
 
 What's protected:
 
-- The numbers and controller layouts carry no names and no internet addresses. Everything else (the recordings, the presses, logs) is
+- The numbers and controller layouts carry no names and no internet addresses. How busy your PC is goes with them (its
+  processor's use and speed, battery or plugged in, power saving): which programs you run is never looked at. Everything else (the recordings, the presses, logs) is
   locked before it leaves your PC, so that only the project can open it.
 - Nothing is sent while you play; the game never waits for it. It goes after the game ends, a little at a time.
 - You can change your answer at any time: **Esc > Game > Send reports** (or Network play > Send reports). With it off, problems are still
-  saved on your PC (the newest ten, in `saves/`), for Report a problem.
+  saved on your PC (the newest twelve, in `saves/`), for Report a problem.
 
 Every report helps: most of the network fixes so far came from a game that went wrong and could be replayed.
 
