@@ -197,7 +197,8 @@ TestFlight app. You'll need iPadOS 16.4 or later and your own `spikeofe.zip`.
 ### Spikers Battle's fighters in Spikeout (in development)
 
 <p align="center">
-  <a href="https://youtu.be/8KqTD6FvvWc"><b>Watch Hikaru from Spikers Battle playing in Spikeout</b></a>
+  <a href="https://youtu.be/8KqTD6FvvWc"><img src="docs/images/hikaru.webp" alt="Hikaru from Spikers Battle fighting in Spikeout: combos, a charged uppercut, a running lariat and a special throw" width="720"></a>
+  <br><sub><b>Hikaru from Spikers Battle, in Spikeout.</b> <a href="https://youtu.be/8KqTD6FvvWc">▶ Watch the full video on YouTube</a></sub>
 </p>
 
 A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
