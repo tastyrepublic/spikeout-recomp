@@ -2,7 +2,7 @@
 # code made from the ROM), built for iPadOS on a Mac runner with Xcode. CI has no ROM: a build check only.
 # - With the signing secrets (docs/building-ios.md, "Signing and TestFlight") and not a pull request: archived,
 #   signed with the owner's distribution certificate and App Store profile, and uploaded to TestFlight (internal
-#   testers: no review), the run's number its build number.
+#   testers at once; outside ones only once the owner sends a build to Apple's beta review), the run's number its build number.
 # - Without them (a pull request, a fork): an unsigned .ipa, kept as the run's artifact.
 name: iOS
 
@@ -103,7 +103,6 @@ jobs:
             <key>provisioningProfiles</key>
             <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
             <key>manageAppVersionAndBuildNumber</key><false/>
-            <key>testFlightInternalTestingOnly</key><true/>
           </dict>
           </plist>
           EOF

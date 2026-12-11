@@ -57,7 +57,8 @@ on an iPad. CMake options: `SPIKEOUT_BUNDLE_ID` (default `io.github.tastyrepubli
 ## Signing and TestFlight
 
 The owner's choice (2026-12-08): TestFlight with internal testers only (the team's own people, up to 100), so no
-Beta App Review. With the six secrets below, every push to `main` or an `ios-*` branch, and every run started by
+Beta App Review. Since 2026-12-11 the builds can go to outside testers too (the group "Open Test"), each version first sent by
+the owner to Beta App Review in App Store Connect; a build reaches nobody outside by itself. With the six secrets below, every push to `main` or an `ios-*` branch, and every run started by
 hand, is archived, signed and uploaded to TestFlight. Its build number is the run's number. Pull requests (and runs
 without the secrets) still make the unsigned .ipa.
 
