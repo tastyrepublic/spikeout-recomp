@@ -34,6 +34,17 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 > there on the first start. An unofficial fan project, not made, approved or supported by SEGA, and not affiliated
 > with it.
 
+## Spikers Battle's fighters in Spikeout (in development)
+
+<p align="center">
+  <a href="https://youtu.be/8KqTD6FvvWc"><img src="docs/images/hikaru.webp" alt="Hikaru from Spikers Battle fighting in Spikeout: combos, a charged uppercut, a running lariat and a special throw" width="720"></a>
+  <br><sub><b>Hikaru from Spikers Battle, in Spikeout.</b> <a href="https://youtu.be/8KqTD6FvvWc">▶ Watch the full video on YouTube</a></sub>
+</p>
+
+A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
+**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. Hikaru is playable in
+a test build; there is nothing to download yet, and it will never include any game files.
+
 ## Latest update
 
 **0.2.1** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)), a small update with fixes:
@@ -193,17 +204,6 @@ The game is coming to iPad, and is running on test iPads through Apple's TestFli
 [this discussion](https://github.com/tastyrepublic/spikeout-recomp/discussions/50). Click **Subscribe** there to be told (GitHub notifies you when the link is posted);
 saying which iPad you have helps too. No email address needed: TestFlight's public link lets anyone join through the
 TestFlight app. You'll need iPadOS 16.4 or later and your own `spikeofe.zip`.
-
-### Spikers Battle's fighters in Spikeout (in development)
-
-<p align="center">
-  <a href="https://youtu.be/8KqTD6FvvWc"><img src="docs/images/hikaru.webp" alt="Hikaru from Spikers Battle fighting in Spikeout: combos, a charged uppercut, a running lariat and a special throw" width="720"></a>
-  <br><sub><b>Hikaru from Spikers Battle, in Spikeout.</b> <a href="https://youtu.be/8KqTD6FvvWc">▶ Watch the full video on YouTube</a></sub>
-</p>
-
-A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
-**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. Hikaru is playable in
-a test build; there is nothing to download yet, and it will never include any game files.
 
 ### Understanding the whole game
 
