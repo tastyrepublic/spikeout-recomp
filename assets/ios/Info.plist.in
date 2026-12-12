@@ -6,7 +6,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Spikeout</string>
+	<string>ReSpike</string>
 	<key>CFBundleExecutable</key>
 	<string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
 	<key>CFBundleIdentifier</key>
@@ -49,7 +49,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<!-- the app's Documents folder in the Files app ("On My iPad > Spikeout"): the ROM set can be put there too -->
+	<!-- the app's Documents folder in the Files app ("On My iPad > ReSpike"): the ROM set can be put there too -->
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -61,14 +61,14 @@
 	</array>
 	<!-- network play: other players on this network (LAN games), asked once -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Spikeout finds and joins network games with other players on this network.</string>
+	<string>ReSpike finds and joins network games with other players on this network.</string>
 	<!-- Bluetooth: SDL reads some controllers over it (the Steam Controller); the App Store asks every app whose code
 	     can use it for a reason (asked of the player only if such a controller is used) -->
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Spikeout uses Bluetooth to connect game controllers.</string>
+	<string>ReSpike uses Bluetooth to connect game controllers.</string>
 	<!-- (the camera: never used, SDL's left out of the build; the reason kept in case a library still mentions it) -->
 	<key>NSCameraUsageDescription</key>
-	<string>Spikeout does not use the camera.</string>
+	<string>ReSpike does not use the camera.</string>
 	<!-- (TestFlight's export question answered here: no encryption beyond the system's) -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

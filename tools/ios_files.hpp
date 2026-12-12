@@ -1,5 +1,5 @@
 // iOS / iPadOS: the Files app's picker for the ROM set (SDL has no file dialog there). The zip chosen is copied into
-// the app's Documents folder (shown in the Files app as On My iPad > Spikeout, where it can also be put by hand) and
+// the app's Documents folder (shown in the Files app as On My iPad > ReSpike, where it can also be put by hand) and
 // that copy's path given, as SDL_ShowOpenFileDialog gives one elsewhere. tools/ios_files.mm.
 #pragma once
 

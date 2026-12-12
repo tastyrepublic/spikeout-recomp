@@ -13,7 +13,7 @@ TestFlight.
   compilers run on the Mac at build time (Homebrew's `glslang` and `spirv-cross`), since the iOS build is a
   cross-build.
 - **The ROM set:** "Choose the zip file" opens the Files app's picker (`tools/ios_files.mm`; SDL has no file dialog
-  on iOS). The zip is copied into the app's Documents folder, which the Files app shows as On My iPad > Spikeout.
+  on iOS). The zip is copied into the app's Documents folder, which the Files app shows as On My iPad > ReSpike.
   The usual CRC check follows.
 - **Touch controls** (`tools/touch_controls.hpp`, drawn by `ui::Menu::set_touch`):
   - a floating stick, wherever the left thumb goes down on the left half;
@@ -79,7 +79,7 @@ the plate's grey with no alpha channel, since the App Store refuses transparency
 3. **The profile.** Profiles > +: Distribution, **App Store Connect**. Pick the App ID, then the certificate, and
    give it a name (for example "Spikeout App Store"). Download the .mobileprovision.
 4. **The app's record.** appstoreconnect.apple.com > Apps > + New App: iOS, a name (the store's; it must be free on
-   the App Store, so "Spikeout" may be taken), English, the bundle ID from step 1, any SKU (for example
+   the App Store, the owner's: ReSpike, as on the home screen, Info.plist.in), English, the bundle ID from step 1, any SKU (for example
    `spikeout-recomp`).
 5. **The API key.** App Store Connect > Users and Access > Integrations > App Store Connect API > Team Keys > +, role
    **App Manager**. Note its Key ID and the Issuer ID above the list, and download the .p8. It can be downloaded
