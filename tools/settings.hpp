@@ -120,7 +120,8 @@ struct Settings {
     // Network play's numbers after each game and the problems the game noticed sent to the project by the game itself
     // (tools/problem_report.hpp, part 2): -1 not asked yet, 0 no, 1 yes to network play's only (0.1.0-preview4's
     // question; asked again, as the question grew), 2 yes to any problem too (a crash, the start or a game alone standing
-    // still; asked at the first start since 2026-11-12)
+    // still; asked at the first start since 2026-11-12), 3 yes to how fast the game runs played alone too
+    // (tools/solo_report.hpp; asked since 2026-12-12, a 1 or a 2 asked again, as the question grew)
     int send_reports = -1;
     // Smooth motion: a picture each refresh of the screen, the 3D placed
     // between the arcade's last two frames, a frame behind them
@@ -291,7 +292,7 @@ inline Settings load_settings(const std::string& path) {
     get_bool("show_net", s.show_net);
     get_bool("check_updates", s.check_updates);
     get_bool("detailed_log", s.detailed_log);
-    get("send_reports", s.send_reports, -1, 2);
+    get("send_reports", s.send_reports, -1, 3);
     get("crt_colours", s.crt_colours, 0, 5);
     get("speakers", s.speakers, 0, 2);
     if (auto it = v.find("front_output"); it != v.end()) s.front_output = it->second;

@@ -567,6 +567,16 @@ inline std::string json_text(const std::string& s) {
     return out + "\"";
 }
 
+// No more than 50 waiting in the outbox: the oldest go.
+inline void trim_outbox(const std::string& folder) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> all;
+    for (const auto& e : fs::directory_iterator(report::detail::utf8(folder + "saves/outbox/"), ec)) all.push_back(e.path());
+    std::sort(all.begin(), all.end());
+    while (all.size() > 50) fs::remove(all.front(), ec), all.erase(all.begin());
+}
+
 // A game's numbers kept to send: `json` an object's text (no addresses, no names: what the game measured).
 inline void keep_stats(const std::string& folder, const std::string& json, const std::string& what = "stats") {
     namespace fs = std::filesystem;
@@ -577,11 +587,21 @@ inline void keep_stats(const std::string& folder, const std::string& json, const
         std::fwrite(json.data(), 1, json.size(), f);
         std::fclose(f);
     }
-    // (no more than 50 waiting: the oldest go)
-    std::vector<fs::path> all;
-    for (const auto& e : fs::directory_iterator(report::detail::utf8(folder + "saves/outbox/"), ec)) all.push_back(e.path());
-    std::sort(all.begin(), all.end());
-    while (all.size() > 50) fs::remove(all.front(), ec), all.erase(all.begin());
+    trim_outbox(folder);
+}
+
+// A game played alone, its numbers so far (tools/solo_report.hpp): the same file written again as it goes on, put in
+// place whole (the sender may be reading the outbox).
+inline void keep_solo(const std::string& folder, const std::string& session, const std::string& json) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(report::detail::utf8(folder + "saves/outbox/"), ec);
+    const std::string path = folder + "saves/outbox/solo-" + session + ".json", half = folder + "saves/solo.tmp";
+    std::FILE* f = report::detail::open(half, "wb");
+    if (!f) return;
+    const bool whole = std::fwrite(json.data(), 1, json.size(), f) == json.size();
+    if (std::fclose(f) == 0 && whole) fs::rename(report::detail::utf8(half), report::detail::utf8(path), ec);
+    trim_outbox(folder);
 }
 
 // A game's inputs kept to send (the owner, 2026-11-11: real players' presses for smarter rollback guesses,
@@ -631,7 +651,7 @@ class Sender {
 public:
     // Sends what waits (`upload`: net::report::upload, or a test's), unless sending already; returns at once. `may_go`
     // asked before each file: false (a network game started meanwhile), the rest waits for the next time. `everything`:
-    // the player said yes to any problem (settings send_reports 2); else network play's only (1: preview4's question), the
+    // the player said yes to any problem (settings send_reports 2 and 3); else network play's only (1: preview4's question), the
     // start's and a game alone's (kinds startup, hang-alone) kept here, for Report a problem.
     void send(const std::string& folder, std::function<bool(const std::string& what, const std::string& body, const std::string& type)> upload,
               std::function<bool()> may_go = {}, bool everything = true) {
@@ -657,7 +677,7 @@ private:
         std::vector<fs::path> waiting;
         for (const auto& e : fs::directory_iterator(report::detail::utf8(folder + "saves/outbox/"), ec)) waiting.push_back(e.path());
         std::sort(waiting.begin(), waiting.end());
-        for (const fs::path& p : waiting) { // (stats-*.json a game's numbers, history-*.json its history, pad-*.json a pad's layout, inputs-*.locked its seats' presses)
+        for (const fs::path& p : waiting) { // (stats-*.json a game's numbers, history-*.json its history, solo-*.json a game played alone, pad-*.json a pad's layout, inputs-*.locked its seats' presses)
             if (!go()) return;
             const bool presses = p.filename().string().rfind("inputs-", 0) == 0;
             if (!upload(presses ? "inputs" : "stats", report::detail::read_all(p), presses ? "application/octet-stream" : "application/json"))

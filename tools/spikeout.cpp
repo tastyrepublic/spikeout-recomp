@@ -121,6 +121,7 @@
 #include "pad_layouts.hpp"   // (layouts for pads and sticks SDL has none for: the community database, a generic one)
 #include "net_record.hpp"    // (a network game recorded: its state and every seat's inputs, gamerun --net-replay)
 #include "pc_condition.hpp"   // (how busy this PC is, for the reports)
+#include "solo_report.hpp"    // (how fast the game runs played alone, for the reports)
 #include "problem_report.hpp" // (problems noticed in network play: a locked bundle each, a hang watchdog)
 #include "ui/assets.hpp" // (the app's icon)
 #ifdef SPIKEOUT_JIT
@@ -169,6 +170,7 @@
 #include <cerrno>
 #include <filesystem>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <set>
@@ -1664,7 +1666,12 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             static const bool no_skip = std::getenv("SPIKEOUT_NO_FRAME_SKIP") != nullptr; // (tests: measured, never skipped)
             skip_this = frame_skip.skip_next() && !unseen && !no_skip;
             shared.frame_skip = frame_skip.on();
-        } else if (!networked && index == shown && (frame_skip.on() || skip_this || shared.frame_skip)) {
+        }
+        if (!networked && index == shown && paced_known) { // (a game alone: the frame's work and drawing, for its reports)
+            tools::solo::frames().add(frame_work_ms, draw_ms);
+            paced_known = false;
+        }
+        if (!networked && index == shown && (frame_skip.on() || skip_this || shared.frame_skip)) {
             // (out of network play again (the room left, single play going on): frame skip off, every frame drawn. Only
             // network play set these, so they stayed as the room left them: "FRAME SKIP" shown in single play, and every
             // other frame undrawn there if it was on, the owner's windows, 2026-11-28)
@@ -2746,7 +2753,8 @@ constexpr const char* kSendReportsText =
     "Any problem the game notices (a crash, the game or its start standing still, network games out of step) is sent to the "
     "project with what's needed to find its cause (the logs, the stacks, a network game's recording), locked so only the "
     "project can open them; and after each network game, its numbers (speed, delay, rollbacks, how long datagrams take, how busy this PC is) "
-    "and buttons; and a controller's layout if you set it up yourself. The numbers carry no names or internet addresses. "
+    "and buttons; how fast the game runs when you play alone, and this device's model; and a controller's layout if you set it "
+    "up yourself. The numbers carry no names or internet addresses. "
     "It helps find and fix problems we can't see here.";
 
 // The boards' EEPROM and backup RAM, kept between runs as a cabinet keeps
@@ -3470,6 +3478,7 @@ int main(int argc, char** argv) {
     struct EndHistory { // (its thread ended before anything it might say things to)
         ~EndHistory() { tools::history::History::get().stop(); }
     } end_history;
+    tools::solo::Solo solo_report; // (a game played alone: its speed, a line a minute; started at the first picture)
     // A crash of the run before: a bundle too, with its report and dump.
     if (!last_crash.empty()) {
         tools::problems::Note n{"crash", "the run before crashed: " + last_crash, 0, {}, {}, {}};
@@ -3492,7 +3501,7 @@ int main(int argc, char** argv) {
                 if (!s.ok) std::printf("reports: not sent: %s\n", s.error.c_str());
                 return s.ok;
             },
-            [&net_game_on] { return !net_game_on.load(); }, settings.send_reports == 2);
+            [&net_game_on] { return !net_game_on.load(); }, settings.send_reports >= 2);
     };
     send_reports();
     shared.boards = boards;
@@ -3935,6 +3944,7 @@ int main(int argc, char** argv) {
     auto fps_start = std::chrono::steady_clock::now();
     bool first_picture = false, solo_armed = false, reports_asked = false; // (the start over; the watchdog on for a game alone)
     (void)reports_asked; // (the menu's: not in a build without the GPU)
+    uint64_t shown_in_all = 0; // (the frames shown since the start: tools/solo_report.hpp)
     uint64_t fps_frames = 0, frames_shown = 0, pictures_shown = 0; // in the last second: frames run, shown, and (smooth motion) pictures
     // Tests: SPIKEOUT_SMOOTH_LOG=1 (or --smooth-log, into smooth_log.txt by
     // the program) prints smooth motion's pictures a second, how evenly its
@@ -5853,7 +5863,7 @@ int main(int argc, char** argv) {
         if (net::report::available()) // (the same as Network play's: the question covers every problem since 2026-11-12)
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
                                [&](int) {
-                                   settings.send_reports = settings.send_reports >= 1 ? 0 : 2;
+                                   settings.send_reports = settings.send_reports >= 1 ? 0 : 3;
                                    changed();
                                }});
         p.items.push_back(back_item());
@@ -6492,7 +6502,7 @@ int main(int argc, char** argv) {
         if (net::report::available())
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
                                [&](int) {
-                                   settings.send_reports = settings.send_reports >= 1 ? 0 : 2;
+                                   settings.send_reports = settings.send_reports >= 1 ? 0 : 3;
                                    changed();
                                }});
         // (no input delay, board mode or rollback to set: chosen by themselves, net_begin; the owner's choice)
@@ -6500,7 +6510,7 @@ int main(int argc, char** argv) {
         return p;
     };
     // Asked once, at the first start (the owner, 2026-11-12; before, the first time Network play opened, for network play's
-    // only: those who said yes then are asked again, the question being wider): may the game send its network numbers
+    // only: those who said yes then are asked again, the question being wider; again since 2026-12-12, a game alone's speed): may the game send its network numbers
     // and the problems it notices (tools/problem_report.hpp, part 2)? Either answer closes the menu; "Send reports" in
     // Game and in Network play changes it.
     auto ask_reports_page = [&] {
@@ -6512,7 +6522,7 @@ int main(int argc, char** argv) {
             menu.close();
         };
         p.items.push_back({"Yes, send them", "Sent between games, never during a network game. You can change this in Game or Network play.", {},
-                           {}, [answer] { answer(2); }});
+                           {}, [answer] { answer(3); }});
         p.items.push_back({"No", "Nothing is sent. Problems are still saved here, for Report a problem.", {}, {}, [answer] { answer(0); }});
         return p;
     };
@@ -6858,6 +6868,8 @@ int main(int argc, char** argv) {
                 tools::save_settings(settings_path, settings);
                 settings_changed = false;
             }
+            // (and the numbers of the game played alone: kept now, and sent, as nobody plays meanwhile)
+            if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND && !(netgame && netgame->running)) solo_report.flush(), send_reports();
 #endif
             if (e.type == SDL_EVENT_JOYSTICK_ADDED) tools::pads::make_generic_layouts(); // (no layout: SDL then offers it as a gamepad)
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) add_pad(e.gdevice.which);
@@ -7517,11 +7529,11 @@ int main(int argc, char** argv) {
         // on while its frames run (not with the menu open: the game paused), from the first picture on. A network game's
         // own arming is net_begin's and net_leave's.
 #ifdef SPIKEOUT_GPU
-        // (reports: asked once, at the first picture: never asked, or asked by preview4 for network play's only (1); never in
+        // (reports: asked once, at the first picture: never asked, or said yes to a narrower question (1, 2); never in
         // a test run, whose menu keys are scripted)
         if (first_picture && !reports_asked) {
             reports_asked = true;
-            if ((settings.send_reports < 0 || settings.send_reports == 1) && net::report::available() && !test_run && menu_ready &&
+            if (settings.send_reports != 0 && settings.send_reports < 3 && net::report::available() && !test_run && menu_ready &&
                 !menu.is_open()) {
                 menu.open(root_page());
                 menu.push(ask_reports_page());
@@ -7563,6 +7575,35 @@ int main(int argc, char** argv) {
             const uint64_t at = shared.shown_frame.load();
             if (found.went_watching) problems.note("watching", "this PC couldn't keep up with the room: watching, its seat kept (" + tools::history::History::get().lately() + ")", at);
             if (found.stuck_watching) problems.note("watching-stuck", "still watching after 30 s, its seat not back (" + tools::history::History::get().lately(3) + ")", at);
+        }
+        // A game played alone: its speed, for the reports (tools/solo_report.hpp), a sample a second. (Paused, in a network
+        // game or an arcade link room, fast forward: not counted.)
+        if (static auto sampled = now; first_picture && (!test_run || report_test) && now - sampled >= std::chrono::seconds(1)) {
+            sampled = now;
+            if (static bool started = false; !started) {
+                started = true;
+                using tools::problems::json_text;
+                std::random_device random;
+                const std::string session = tools::hex64((static_cast<uint64_t>(random()) << 32) | random());
+                std::string gpu = tools::report::gpu_line();
+                if (const auto at = gpu.find("GPU "); at != std::string::npos) gpu = gpu.substr(at + 4, gpu.find('\n') - at - 4);
+                solo_report.start("\"session\":" + json_text(session) + ",\"version\":" + json_text(net::kVersion) + ",\"os\":" +
+                                      json_text(tools::report::os_name()) + ",\"cpu\":" + json_text(tools::report::cpu_name()) +
+                                      ",\"gpu\":" + json_text(gpu) + ",\"boards\":" + std::to_string(boards),
+                                  [] { return [w = std::make_shared<tools::PcWatch>()] { return w->sample(); }; },
+                                  [folder = report_folder, session](const std::string& json) { tools::problems::keep_solo(folder, session, json); });
+            }
+            tools::solo::Sample s;
+            s.frame = shared.shown_frame.load(), s.shown = shown_in_all;
+            s.playing = !netgame && !shared.direct && !shared.paused && !shared.fast && !shared.quit && reported == 0;
+            s.allowed = settings.send_reports >= 3;
+            s.scale = settings.render_scale;
+#ifdef SPIKEOUT_GPU
+            if (draw_scale > 0) s.scale = draw_scale / std::max(1, settings.antialiasing);
+#endif
+            int percent = -1;
+            if (SDL_GetPowerInfo(nullptr, &percent) == SDL_POWERSTATE_ON_BATTERY) s.battery = percent;
+            solo_report.sample(s, now);
         }
         // A network game running slow (the owner, 2026-11-13: a room that crawls saves nothing, yet that's what the slow-PC
         // work needs): each minute, the frames shown; under 90% of the arcade's pace, a "slow" problem bundle (its
@@ -8163,7 +8204,7 @@ int main(int argc, char** argv) {
                     place(shared.netplay ? 0 : b, s.frame);
                     if (b == (shared.netplay ? shared.local : 0)) {
                         fps_frames += s.frame_number - shown_number[b];
-                        ++frames_shown;
+                        ++frames_shown, ++shown_in_all;
                         if (!first_picture) { // (the start's end: the watchdog's start steps over)
                             first_picture = true;
                             std::printf("start: the first picture shown\n");

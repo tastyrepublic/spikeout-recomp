@@ -519,8 +519,8 @@ distances, different networks, players joining, leaving, continuing. Most networ
 time a player writes a report, what caused it is long gone. The same goes for crashes and freezes on PCs we don't
 have. So the game can help, if you let it.
 
-**The first time you start the game, it asks whether it may send reports.** (If you said yes in 0.1.0-preview4, which
-asked about network play only, it asks once more, because it now covers more.) If you say yes:
+**The first time you start the game, it asks whether it may send reports.** (If you said yes in an older version, which
+asked about less, it asks once more, because it now covers more.) If you say yes:
 
 - **After each network game**, never during one, it sends that game's numbers: how smoothly it ran, the input delay
   Auto chose and what its tries did, how often rollback corrected a guess and how long that took, how long messages
@@ -534,6 +534,8 @@ asked about network play only, it asks once more, because it now covers more.) I
   or alone. With the logs and the game's recording, we can replay the exact game that went wrong and find the line of
   code responsible, without asking you to make it happen again. A problem's report also holds the last few minutes of
   when each player's buttons arrived over the network, so a freeze can be rebuilt as your PC had it.
+- **How fast the game runs when you play alone**, a line for each minute: its speed, how much work each frame is for your
+  device, whether the device is hot, and the device's model. That's how we learn which iPads and PCs run it smoothly.
 - **Your controller's layout, if you set it up yourself** in Controls: its name, its USB IDs and the button you chose
   for each action (nothing about you). That's how a stick the game doesn't know can get the right layout built in,
   for everyone after you.
@@ -543,7 +545,8 @@ What's protected:
 - The numbers and controller layouts carry no names and no internet addresses. How busy your PC is goes with them (its
   processor's use and speed, battery or plugged in, power saving): which programs you run is never looked at. Everything else (the recordings, the presses, logs) is
   locked before it leaves your PC, so that only the project can open it.
-- Nothing is sent while you play; the game never waits for it. It goes after the game ends, a little at a time.
+- Nothing is sent while you play; the game never waits for it. It goes after a network game ends, at the next start, or
+  (on an iPad) as you leave the app, a little at a time.
 - You can change your answer at any time: **Esc > Game > Send reports** (or Network play > Send reports). With it off, problems are still
   saved on your PC (the newest twelve, in `saves/`), for Report a problem.
 

@@ -105,9 +105,9 @@ step), while every board still runs whole, before the hand-over to one board (ch
 players had, not the side runs' own mistakes (tools/onepc-diff.ps1 -MadeBoard for those).
 
 Part 2, sent by the game when the player allows it (settings.ini send_reports: -1 not asked, 0 no, 1 yes to network
-play's only, 2 yes to every problem). Asked once, at the first start since 2026-11-12 ("Help improve the game?"; before,
+play's only, 2 yes to every problem, 3 yes to a game alone's speed too, below). Asked once, at the first start since 2026-11-12 ("Help improve the game?"; before,
 the first time Network play opened, "Help improve network play?", for network play's only: a 1 is asked again); Game >
-Send reports and Network play > Send reports change it (to 0 or 2). A 1 sends every kind but startup and hang-alone
+Send reports and Network play > Send reports change it (to 0 or 3); since 2026-12-12 a 2 is asked again, as a 1 is. A 1 sends every kind but startup and hang-alone
 (Sender::send's `everything`). With yes:
 after each network game, its numbers (a JSON line: version, OS, CPU, seats, one board or every, rollback, input delay,
 seconds, frames, round trips, the rollback's and the node check's reports, the problems by kind; no names, no
@@ -141,6 +141,27 @@ Tests: SPIKEOUT_TEST_HANG=FRAME:SECONDS (the shown board's thread stood still th
 game: a hang over 10 s), SPIKEOUT_TEST_STALL=FRAME:MS (a frame that late), SPIKEOUT_TEST_POKE (a byte changed on one
 machine: out of step), NODE_SPOIL (a made packet spoiled: a node difference); SPIKEOUT_TEST_REPORTS=1 (a --frames run
 sends too), SPIKEOUT_UPLOAD_URL=http://127.0.0.1:PORT/v1 (a local lobby: `npx wrangler dev`).
+
+## A game alone's speed, and the iPads' reports on their own (2026-12-12)
+
+The owner's question for the iPad open test: which iPads run the game smoothly. Only network games sent numbers. Now a
+game played alone does too (tools/solo_report.hpp), on every system, with a yes to the wider question (send_reports 3):
+"kind":"solo", a run of the program each, a line a minute played: speed, its slowest ten seconds, the frame's work and
+drawing in ms (the processor's, as in network games), the frames a second the window showed, the render scale, heat, low
+power mode, battery. The whole run's on top: "speed", "work_ms", "work_most_ms", "slow_tens" of "tens". The menu open, fast
+forward and a state loaded aren't counted, nor a last part of a minute.
+
+Work near 17.4 ms: the processor is the limit. Speed 1 but "shown" under 57: the graphics side is (its own time isn't
+measured: Metal gives none through SDL), and a lower render scale should help. Speed falling with heat rising: the device
+slows itself down.
+
+Kept as saves/outbox/solo-<session>.json, written again each minute (an iPad's app never closes by itself), sent at the next
+start, after a network game, or as the app goes to the background. The same "session" may come twice, the later one longer.
+The attract mode counts as played: a left-alone device looks faster than a fight makes it (see "slowest" and "work_most_ms").
+
+tools/ipad-reports.ps1 -Reports DIR (what fetch-reports.ps1 fetched) lists the iPads alone, by model, and copies their problem
+bundles apart; -System for another system's. Apple's own (App Store Connect > TestFlight: crashes, testers' feedback with
+screenshots) hold only the TestFlight app's, so are apart already; no speed there.
 
 ## Better logs and reports (2026-11-12)
 

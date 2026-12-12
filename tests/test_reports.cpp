@@ -4,6 +4,7 @@
 
 #include "../tools/game_history.hpp"
 #include "../tools/problem_limits.hpp"
+#include "../tools/solo_report.hpp"
 
 #include <string>
 
@@ -127,4 +128,53 @@ TEST_CASE("reports_the_last_game_kept") {
     CHECK_EQ(back->seconds, l.seconds);
     CHECK(back->watching && back->ended.empty());
     CHECK(!history::last_from("nothing").has_value());
+}
+
+TEST_CASE("reports_a_game_alone_only_what_was_played") {
+    solo::Solo s;
+    auto t = std::chrono::steady_clock::now();
+    solo::Sample at;
+    at.playing = at.allowed = true, at.scale = 2;
+    auto play = [&](int secs, int frames, int shown, double work_ms) {
+        for (int i = 0; i < secs; ++i) {
+            t += seconds(1), at.frame += static_cast<uint64_t>(frames), at.shown += static_cast<uint64_t>(shown);
+            for (int f = 0; f < frames; ++f) solo::frames().add(work_ms, 1);
+            s.sample(at, t);
+        }
+    };
+    s.sample(at, t);
+    play(60, 58, 58, 6); // (a minute at full speed)
+    CHECK(s.seconds() > 59 && s.seconds() < 61);
+    at.playing = false;
+    play(300, 0, 0, 0); // (the menu open)
+    at.playing = true;
+    play(1, 58, 58, 6); // (the second it closes in: not counted)
+    at.frame += 100000; // (a state loaded)
+    play(1, 58, 58, 6);
+    CHECK(s.seconds() < 61);
+    play(60, 29, 29, 30); // (a minute at half speed)
+    const std::string j = s.json();
+    CHECK(s.seconds() > 119 && s.seconds() < 121);
+    CHECK(j.find("\"work_most_ms\":30.0") != std::string::npos);
+    CHECK(j.find("\"tens\":12,\"slow_tens\":6") != std::string::npos);
+    CHECK(j.find("[60,1.01,1.01,6.0,1.0,58.0,2,") != std::string::npos);
+    CHECK(j.find("[120,0.50,0.50,30.0,1.0,29.0,2,") != std::string::npos);
+}
+
+TEST_CASE("reports_a_game_alone_only_with_a_yes_and_fits") {
+    solo::Solo s;
+    auto t = std::chrono::steady_clock::now();
+    solo::Sample at;
+    at.playing = true;
+    auto play = [&](int secs) {
+        for (int i = 0; i < secs; ++i) t += seconds(1), at.frame += 58, at.shown += 58, s.sample(at, t);
+    };
+    play(600);
+    CHECK_EQ(s.seconds(), 0.0);
+    at.allowed = true;
+    play(12 * 3600); // (the lobby takes 8192 bytes)
+    CHECK(s.seconds() > 11.9 * 3600);
+    CHECK(s.json().size() < 7000);
+    for (int i = 0; i < 300; ++i) at.scale = 1 + i % 2, play(60);
+    CHECK(s.json().size() < 7000);
 }
