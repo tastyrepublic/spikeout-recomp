@@ -75,13 +75,22 @@ constexpr bool menu_navigation_button(SDL_GamepadButton button) {
     }
 }
 
+// The least and the most the render scale goes to (0: Auto). On iOS (the owner, 2026-12-12) 4 at most: an M2 iPad Pro
+// holds smooth motion's 120 pictures a second up to 3x, 60 at 4x. And no Auto: it goes by the window's size, not by what
+// the device can draw. A saved 5 or 6 becomes 4; a saved Auto the default, 2x.
+#ifdef SPIKEOUT_IOS
+inline constexpr int kMinRenderScale = 1, kMaxRenderScale = 4;
+#else
+inline constexpr int kMinRenderScale = 0, kMaxRenderScale = 6;
+#endif
+
 struct Settings {
     // Display
 #ifdef SPIKEOUT_IOS
     // (2x on iOS, the owner, 2026-12-08: Auto drew as large as the screen's pixels, 5-6x on an iPad, ~9 times 2x's work)
     int render_scale = 2;
 #else
-    int render_scale = 0;  // the 3D's size: 0 Auto (fits the window), else 1-6 times the arcade's 384 lines
+    int render_scale = 0;  // the 3D's size: 0 Auto (fits the window), else 1 to kMaxRenderScale times the arcade's 384 lines
 #endif
     // Picture shape: 0 the arcade's (496 x 384), 1 the window's, 2 16:10, 3 16:9,
     // 4 21:9 (widescreen: the gameplay's 3D wider, the 2D in the middle)
@@ -266,7 +275,9 @@ inline Settings load_settings(const std::string& path) {
     auto get_bool = [&](const char* key, bool& out) {
         if (auto it = v.find(key); it != v.end()) out = it->second == "1" || it->second == "on" || it->second == "true";
     };
-    get("render_scale", s.render_scale, 0, 6);
+    const int scale_default = s.render_scale;
+    get("render_scale", s.render_scale, 0, kMaxRenderScale);
+    if (s.render_scale < kMinRenderScale) s.render_scale = scale_default;
     get("picture_shape", s.picture_shape, 0, 4);
     get("antialiasing", s.antialiasing, 1, 4);
 #ifdef SPIKEOUT_IOS

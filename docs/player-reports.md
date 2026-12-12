@@ -148,7 +148,8 @@ The owner's question for the iPad open test: which iPads run the game smoothly. 
 game played alone does too (tools/solo_report.hpp), on every system, with a yes to the wider question (send_reports 3):
 "kind":"solo", a run of the program each, a line a minute played: speed, its slowest ten seconds, the frame's work and
 drawing in ms (the processor's, as in network games), the frames a second the window showed, the render scale, heat, low
-power mode, battery. The whole run's on top: "speed", "work_ms", "work_most_ms", "slow_tens" of "tens". The menu open, fast
+power mode, battery. The whole run's on top: "speed", "work_ms", "work_most_ms", "slow_tens" of "tens". With Smooth motion on, its pictures
+a second and the display's rate ("pictures", "hz": half the rate means it fell back, Smooth::halved). The menu open, fast
 forward and a state loaded aren't counted, nor a last part of a minute.
 
 Work near 17.4 ms: the processor is the limit. Speed 1 but "shown" under 57: the graphics side is (its own time isn't

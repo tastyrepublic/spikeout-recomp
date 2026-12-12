@@ -53,19 +53,20 @@ if (Test-Path "$Reports\stats.jsonl") {
     }
 }
 $solo = @(foreach ($r in $alone.Values) {
-    $g = $r.game; $c = @($g.columns); $scale = $c.IndexOf('scale')
+    $g = $r.game; $c = @($g.columns); $scale = $c.IndexOf('scale'); $pictures = $c.IndexOf('pictures')
     [pscustomobject]@{ Device = Get-Device $g; OS = ($g.os -split ',')[0]; Version = $r.version; At = $r.at; Country = $r.country
         Minutes = [math]::Round($g.seconds / 60, 1); Speed = $g.speed; SlowPart = if ($g.tens) { [math]::Round($g.slow_tens / $g.tens, 2) } else { 0 }
         WorkMs = $g.work_ms; WorstMs = $g.work_most_ms; Shown = $g.shown; Heat = $g.heat_most
+        Smooth = if ($pictures -ge 0) { (@($g.rows | ForEach-Object { $_[$pictures] }) | Sort-Object -Unique) -join ' ' } else { '' }
         Scales = (@($g.rows | ForEach-Object { $_[$scale] }) | Sort-Object -Unique | ForEach-Object { "${_}x" }) -join ' ' }
 })
 $folder = Join-Path $Reports $(if ($System -eq 'iPadOS') { 'ipad' } elseif ($System) { $System -replace '[^\w.-]', '_' } else { 'every' })
 New-Item -ItemType Directory -Force "$folder\problems" | Out-Null
 
-"Played alone: $($solo.Count) runs (Speed 1 = the arcade's; SlowPart: the part of it under 95%; WorkMs of a frame's 17.4; Shown: frames a second seen, of 57.5)"
+"Played alone: $($solo.Count) runs (Speed 1 = the arcade's; SlowPart: the part of it under 95%; WorkMs of a frame's 17.4; Shown: the game's frames a second seen, of 57.5; Smooth: smooth motion's pictures a second, each minute's)"
 if ($solo.Count) {
     $solo | Sort-Object Speed | Export-Csv "$folder\alone.csv" -NoTypeInformation -Encoding utf8
-    $solo | Sort-Object Speed | Format-Table Device, Minutes, Speed, SlowPart, WorkMs, WorstMs, Shown, Scales, Heat, Version, Country -AutoSize | Out-String -Width 220
+    $solo | Sort-Object Speed | Format-Table Device, Minutes, Speed, SlowPart, WorkMs, WorstMs, Shown, Smooth, Scales, Heat, Version, Country -AutoSize | Out-String -Width 220
 }
 "Network games: $($network.Count)"
 if ($network.Count) {

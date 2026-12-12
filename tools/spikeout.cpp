@@ -3002,7 +3002,7 @@ int main(int argc, char** argv) {
         else if (arg == "--fifo") fifo = true;
         else if (arg == "--sleep-pacing") sleep_pacing = true;
         else if (arg == "--list-audio") list_audio = true;
-        else if (arg == "--render-scale" && i + 1 < argc) cli_render_scale = std::clamp(std::atoi(argv[++i]), 1, 6);
+        else if (arg == "--render-scale" && i + 1 < argc) cli_render_scale = std::clamp(std::atoi(argv[++i]), 1, tools::kMaxRenderScale);
         else if (arg == "--sound-volume" && i + 1 < argc) cli_sound = std::clamp(std::atoi(argv[++i]), 0, 200);
         else if (arg == "--music-volume" && i + 1 < argc) cli_music = std::clamp(std::atoi(argv[++i]), 0, 200);
         else if ((arg == "--updated-from" || arg == "--update-failed" || arg == "--update-why" || arg == "--went-back-from") && i + 1 < argc)
@@ -3536,7 +3536,7 @@ int main(int argc, char** argv) {
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(window, &pw, &ph);
             const double fit = std::min(static_cast<double>(pw) / kWidth, static_cast<double>(ph) / kHeight);
-            base = std::clamp(static_cast<int>(std::ceil(fit - 0.05)), 1, 6);
+            base = std::clamp(static_cast<int>(std::ceil(fit - 0.05)), 1, tools::kMaxRenderScale);
         }
         return std::clamp(base * settings.antialiasing, 1, 8);
     };
@@ -3944,7 +3944,7 @@ int main(int argc, char** argv) {
     auto fps_start = std::chrono::steady_clock::now();
     bool first_picture = false, solo_armed = false, reports_asked = false; // (the start over; the watchdog on for a game alone)
     (void)reports_asked; // (the menu's: not in a build without the GPU)
-    uint64_t shown_in_all = 0; // (the frames shown since the start: tools/solo_report.hpp)
+    uint64_t shown_in_all = 0, pictures_in_all = 0; // (the frames shown since the start, and smooth motion's pictures: tools/solo_report.hpp)
     uint64_t fps_frames = 0, frames_shown = 0, pictures_shown = 0; // in the last second: frames run, shown, and (smooth motion) pictures
     // Tests: SPIKEOUT_SMOOTH_LOG=1 (or --smooth-log, into smooth_log.txt by
     // the program) prints smooth motion's pictures a second, how evenly its
@@ -4669,15 +4669,17 @@ int main(int argc, char** argv) {
     auto graphics_page = [&] {
         ui::MenuPage p{"Graphics", "", {}};
         p.items.push_back({"Render scale",
-                           "How sharp the 3D is: 1x is the arcade's own 384 lines. Auto draws it as large as the window "
-                           "shows it. Higher needs a faster graphics card.",
+                           kTouchDevice ? "How sharp the 3D is: 1x is the arcade's own 384 lines. Higher is more work for your device: "
+                                          "lower it if the game isn't smooth."
+                                        : "How sharp the 3D is: 1x is the arcade's own 384 lines. Auto draws it as large as the window "
+                                          "shows it. Higher needs a faster graphics card.",
                            [&] {
                                if (settings.render_scale == 0 && draw_scale == 0) return std::string("Auto");
                                return settings.render_scale == 0 ? "Auto (" + std::to_string(draw_scale / settings.antialiasing) + "x)"
                                                                  : std::to_string(settings.render_scale) + "x";
                            },
                            [&](int d) {
-                               settings.render_scale = std::clamp(settings.render_scale + d, 0, 6);
+                               settings.render_scale = std::clamp(settings.render_scale + d, tools::kMinRenderScale, tools::kMaxRenderScale);
                                changed();
                                set_up_3d();
                            }});
@@ -7594,7 +7596,9 @@ int main(int argc, char** argv) {
                                   [folder = report_folder, session](const std::string& json) { tools::problems::keep_solo(folder, session, json); });
             }
             tools::solo::Sample s;
-            s.frame = shared.shown_frame.load(), s.shown = shown_in_all;
+            s.frame = shared.shown_frame.load(), s.shown = shown_in_all, s.pictures = pictures_in_all;
+            if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
+                s.hz = static_cast<int>(mode->refresh_rate + 0.5f);
             s.playing = !netgame && !shared.direct && !shared.paused && !shared.fast && !shared.quit && reported == 0;
             s.allowed = settings.send_reports >= 3;
             s.scale = settings.render_scale;
@@ -8438,7 +8442,7 @@ int main(int argc, char** argv) {
                             sky_shift_y = static_cast<float>(back * smooth.move_y);
                         }
                     }
-                    ++pictures_shown;
+                    ++pictures_shown, ++pictures_in_all;
                 }
                 static const bool split_on = std::getenv("SPIKEOUT_FRAME_SPLIT") != nullptr;
                 const auto draw_from = std::chrono::steady_clock::now();

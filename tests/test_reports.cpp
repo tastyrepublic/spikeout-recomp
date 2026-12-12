@@ -134,7 +134,7 @@ TEST_CASE("reports_a_game_alone_only_what_was_played") {
     solo::Solo s;
     auto t = std::chrono::steady_clock::now();
     solo::Sample at;
-    at.playing = at.allowed = true, at.scale = 2;
+    at.playing = at.allowed = true, at.scale = 2, at.hz = 120;
     auto play = [&](int secs, int frames, int shown, double work_ms) {
         for (int i = 0; i < secs; ++i) {
             t += seconds(1), at.frame += static_cast<uint64_t>(frames), at.shown += static_cast<uint64_t>(shown);
@@ -152,13 +152,18 @@ TEST_CASE("reports_a_game_alone_only_what_was_played") {
     at.frame += 100000; // (a state loaded)
     play(1, 58, 58, 6);
     CHECK(s.seconds() < 61);
-    play(60, 29, 29, 30); // (a minute at half speed)
+    auto smooth = [&](int secs) { // (a minute at half speed, smooth motion on: its pictures steady all the same)
+        for (int i = 0; i < secs; ++i) at.pictures += 60, play(1, 29, 29, 30);
+    };
+    smooth(60);
     const std::string j = s.json();
     CHECK(s.seconds() > 119 && s.seconds() < 121);
     CHECK(j.find("\"work_most_ms\":30.0") != std::string::npos);
     CHECK(j.find("\"tens\":12,\"slow_tens\":6") != std::string::npos);
     CHECK(j.find("[60,1.01,1.01,6.0,1.0,58.0,2,") != std::string::npos);
     CHECK(j.find("[120,0.50,0.50,30.0,1.0,29.0,2,") != std::string::npos);
+    CHECK(j.find(",0,120],[120") != std::string::npos);
+    CHECK(j.find(",60,120]]}") != std::string::npos);
 }
 
 TEST_CASE("reports_a_game_alone_only_with_a_yes_and_fits") {

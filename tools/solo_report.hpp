@@ -35,6 +35,8 @@ inline history::FrameSums& frames() {
 struct Sample {
     uint64_t frame = 0;      // the game's
     uint64_t shown = 0;      // the frames the window has shown, in all
+    uint64_t pictures = 0;   // smooth motion's pictures drawn, in all (none with it off)
+    int hz = 0;              // the display's refresh rate, as the system gives it
     bool playing = false;    // the game running at its pace, alone: no menu, no network game, no fast forward
     bool allowed = false;    // the player said yes
     int scale = 0;           // the 3D's render scale, as drawn
@@ -84,6 +86,7 @@ public:
         if (ran > 2 * secs * history::kHz) return;
         ten_.add(secs, ran);
         minute_.secs += secs, minute_.ran += ran, minute_.shown += static_cast<double>(s.shown - was.shown);
+        if (s.pictures >= was.pictures) minute_.pictures += static_cast<double>(s.pictures - was.pictures);
         minute_.work += work, minute_.draw += draw, minute_.n += n;
         if (ten_.secs >= 10) {
             const double speed = ten_.ran / ten_.secs / history::kHz;
@@ -121,11 +124,12 @@ private:
         void add(double s, double r) { secs += s, ran += r; }
     };
     struct Minute {
-        double secs = 0, ran = 0, shown = 0, work = 0, draw = 0, n = 0, slowest = 9;
+        double secs = 0, ran = 0, shown = 0, pictures = 0, work = 0, draw = 0, n = 0, slowest = 9;
     };
     struct Row {
-        double t = 0, speed = 0, slowest = 0, work = 0, draw = 0, shown = 0; // (shown: frames a second the window showed)
-        int scale = 0, battery = -1;
+        // (shown: the game's frames a second the window showed; pictures: smooth motion's, 0 with it off)
+        double t = 0, speed = 0, slowest = 0, work = 0, draw = 0, shown = 0, pictures = 0;
+        int scale = 0, battery = -1, hz = 0;
         PcCondition pc;
     };
 
@@ -134,8 +138,8 @@ private:
         Row r;
         r.t = played_, r.speed = minute_.ran / minute_.secs / history::kHz, r.slowest = std::min(minute_.slowest, 9.0);
         if (minute_.n > 0) r.work = minute_.work / minute_.n, r.draw = minute_.draw / minute_.n;
-        r.shown = minute_.shown / minute_.secs;
-        r.scale = last_.scale, r.battery = last_.battery, r.pc = pc_;
+        r.shown = minute_.shown / minute_.secs, r.pictures = minute_.pictures / minute_.secs;
+        r.hz = last_.hz, r.scale = last_.scale, r.battery = last_.battery, r.pc = pc_;
         work_most_ = std::max(work_most_, r.work), heat_most_ = std::max(heat_most_, r.pc.heat);
         work_sum_ += minute_.work, work_n_ += minute_.n, ran_ += minute_.ran, shown_ += minute_.shown;
         rows_.push_back(r);
@@ -153,7 +157,8 @@ private:
             }
             const Row& a = rows_[i];
             Row r = rows_[++i];
-            r.speed = (a.speed + r.speed) / 2, r.work = (a.work + r.work) / 2, r.draw = (a.draw + r.draw) / 2, r.shown = (a.shown + r.shown) / 2;
+            r.speed = (a.speed + r.speed) / 2, r.work = (a.work + r.work) / 2, r.draw = (a.draw + r.draw) / 2, r.shown = (a.shown + r.shown) / 2,
+            r.pictures = (a.pictures + r.pictures) / 2;
             r.slowest = std::min(a.slowest, r.slowest), r.pc.heat = std::max(a.pc.heat, r.pc.heat);
             out.push_back(r);
         }
@@ -167,13 +172,13 @@ private:
                         ",\"work_ms\":" + number(work_n_ > 0 ? work_sum_ / work_n_ : 0, 1) + ",\"work_most_ms\":" + number(work_most_, 1) +
                         ",\"tens\":" + std::to_string(tens_) + ",\"slow_tens\":" + std::to_string(slow_tens_) + ",\"heat_most\":" +
                         std::to_string(heat_most_) +
-                        ",\"columns\":[\"t\",\"speed\",\"slowest\",\"work\",\"draw\",\"shown\",\"scale\",\"cpu\",\"own\",\"clock\",\"saving\",\"heat\",\"battery\"],\"rows\":[";
+                        ",\"columns\":[\"t\",\"speed\",\"slowest\",\"work\",\"draw\",\"shown\",\"scale\",\"cpu\",\"own\",\"clock\",\"saving\",\"heat\",\"battery\",\"pictures\",\"hz\"],\"rows\":[";
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             const Row& r = rows_[i];
             j += (i ? ",[" : "[") + number(r.t, 0) + "," + number(r.speed, 2) + "," + number(r.slowest, 2) + "," + number(r.work, 1) + "," +
                  number(r.draw, 1) + "," + number(r.shown, 1);
             for (const int v : {r.scale, r.pc.cpu, r.pc.own, r.pc.clock, r.pc.saving, r.pc.heat, r.battery}) j += "," + std::to_string(v);
-            j += "]";
+            j += "," + number(r.pictures, 0) + "," + std::to_string(r.hz) + "]";
         }
         return j + "]}";
     }
