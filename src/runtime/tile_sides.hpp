@@ -112,7 +112,8 @@ public:
     // Where a HUD cell goes, as shown: 0 nowhere (not the HUD's, or a piece about the screen's middle: the
     // continue screen's PRESS START BUTTON), kHudLeft or kHudRight. Each row's pieces (one part's cells, with
     // gaps of up to kHudGap columns) go whole to the side their middle is on (the attract's (C)SEGA 1998 1999 starts
-    // just left of the middle), unless within kHudMiddle columns of the screen's middle.
+    // just left of the middle), unless within kHudMiddle columns of the screen's middle; pieces one on another all go
+    // where the widest of them does.
     static constexpr uint8_t kHudLeft = 1, kHudRight = 2;
     static constexpr int kHudGap = 2, kHudMiddle = 4;
     uint8_t hud(int layer, int row, int column) const {

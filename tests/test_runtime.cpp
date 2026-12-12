@@ -207,3 +207,24 @@ TEST_CASE("tile sides: a HUD piece is one part's cells") {
     CHECK_EQ(sides.hud(0, row + 1, 9), uint8_t{0}); // (the gap itself: nothing there)
     CHECK_EQ(sides.hud(0, row + 2, 25), TileSides::kHudRight);
 }
+
+// Pieces one on another go together, where the widest does: the charge count is a row higher than CHARGE beside it, and
+// that row alone went to the right.
+TEST_CASE("tile sides: a HUD part's stacked pieces go together") {
+    TileSides sides;
+    constexpr int slot = 5;
+    for (int row = 10; row < 12; ++row)
+        for (int c = 25; c < 37; ++c) sides.hud_mark(0, row, c, slot); // CHARGE
+    for (int row = 9; row < 12; ++row)
+        for (int c = 37; c < 40; ++c) sides.hud_mark(0, row, c, slot); // and its count
+    for (int c = 50; c < 60; ++c) sides.hud_mark(0, 9, c, slot);  // (the same part, not touching them: right, as before)
+    for (int c = 37; c < 40; ++c) sides.hud_mark(0, 8, c, 7);     // (another part on top: its own way)
+    for (int c = 5; c < 9; ++c) sides.hud_mark(0, 13, c, slot);   // (two rows apart from the rest: left)
+    sides.copy(0);
+    for (int row = 9; row < 12; ++row)
+        for (int c = 37; c < 40; ++c) CHECK_EQ(sides.hud(0, row, c), uint8_t{0});
+    CHECK_EQ(sides.hud(0, 10, 25), uint8_t{0});
+    CHECK_EQ(sides.hud(0, 9, 55), TileSides::kHudRight);
+    CHECK_EQ(sides.hud(0, 8, 38), TileSides::kHudRight);
+    CHECK_EQ(sides.hud(0, 13, 6), TileSides::kHudLeft);
+}

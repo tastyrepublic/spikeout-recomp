@@ -344,7 +344,12 @@ right together (seen in the bot's stage 1, CHARGE at 3948-3949, and HIT!!
 from a state); the copyright line's three draws count as one part. Proved:
 the 2D and the moved HUD hashed every frame, before and after, over ~4,000
 frames of stage 1 and the HIT!! test: only those frames differ (unit test
-"tile sides: a HUD piece is one part's cells"). What the HUD
+"tile sides: a HUD piece is one part's cells"). A part's
+pieces one on another are one stack and go where its widest row does
+(2026-12-12, the owner's find): the charge count is a row higher than the
+CHARGE beside it, and that row alone, right of the middle, went to the
+right (unit test "tile sides: a HUD part's stacked pieces go together";
+network protocol 17, as the marks are in a joiner's state). What the HUD
 covered is put back where it was (the title's yellow), not left a hole.
 Which cells are the HUD's is kept in save states (state format 6,
 network protocol 13; older states load without it: a part drawn once, the

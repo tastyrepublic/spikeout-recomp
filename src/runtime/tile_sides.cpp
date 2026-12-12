@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <vector>
 
 namespace m3 {
 
@@ -83,6 +84,13 @@ void TileSides::copy(int layer) {
     // The HUD's cells as shown: each row's pieces (one part's marked cells, gaps of up to kHudGap columns within;
     // another part's cells don't join them) moved whole to the side their middle is on; a piece about the
     // screen's middle stays.
+    struct Piece {
+        int row, begin, end;
+        uint8_t part, way;
+        std::size_t stack; // (the first piece of its stack; itself if it's that)
+    };
+    std::vector<Piece> pieces;
+    std::size_t above = 0, above_end = 0; // (the row above's)
     for (int row = 0; row < kRows; ++row) {
         const std::size_t at = static_cast<std::size_t>((layer * kRows + row) * kColumns);
         const uint8_t* pending = hud_pending_.data() + at;
@@ -99,7 +107,35 @@ void TileSides::copy(int layer) {
             const uint8_t way = std::abs(twice_middle - kScreen) < 2 * kHudMiddle ? 0 : twice_middle < kScreen ? kHudLeft : kHudRight;
             for (int c = column; c < end; ++c)
                 if (pending[c] == part) shown[c] = way, placed[static_cast<std::size_t>(c)] = true;
+            pieces.push_back({row, column, end, part, way, pieces.size()});
         }
+        // A part's pieces one on another are one stack, every row going where its widest does: CHARGE is two rows
+        // high and the count after it three, so the count's top row, a piece alone right of the middle, went to the
+        // right without the rest (the owner, 2026-12-12).
+        const auto first = [&](std::size_t i) {
+            while (pieces[i].stack != i) i = pieces[i].stack;
+            return i;
+        };
+        for (std::size_t i = above_end; i < pieces.size(); ++i)
+            for (std::size_t k = above; k < above_end; ++k)
+                if (pieces[i].part == pieces[k].part && pieces[i].begin < pieces[k].end && pieces[k].begin < pieces[i].end) {
+                    const std::size_t a = first(i), b = first(k);
+                    pieces[std::max(a, b)].stack = std::min(a, b);
+                }
+        above = above_end, above_end = pieces.size();
+    }
+    std::vector<std::size_t> widest(pieces.size());
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        if (pieces[i].stack != i) pieces[i].stack = pieces[pieces[i].stack].stack; // (an earlier piece: settled already)
+        std::size_t& w = widest[pieces[i].stack];
+        if (pieces[i].stack == i || pieces[i].end - pieces[i].begin > pieces[w].end - pieces[w].begin) w = i;
+    }
+    for (const Piece& p : pieces) {
+        const uint8_t way = pieces[widest[p.stack]].way;
+        if (way == p.way) continue;
+        const std::size_t at = static_cast<std::size_t>((layer * kRows + p.row) * kColumns);
+        for (int c = p.begin; c < p.end; ++c)
+            if (hud_pending_[at + static_cast<std::size_t>(c)] == p.part) hud_shown_[at + static_cast<std::size_t>(c)] = way;
     }
     for (int row = 0; row < kRows; ++row)
         for (int side = 0; side < 2; ++side)
