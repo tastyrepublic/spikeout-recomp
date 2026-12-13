@@ -25,6 +25,9 @@ TestFlight.
   default on iOS: hidden while a controller is connected), Always and Hidden. The menu's button stays on an iPad
   whatever the setting. A computer's default is Hidden. With the menu open, touches are the menu's (as clicks).
 - **The window:** full screen, landscape only, the home bar hidden until swiped (`SDL_HINT_IOS_HIDE_HOME_INDICATOR`).
+- **An external monitor:** the system mirrors the iPad's screen on it (SDL leaves the monitor's own screen alone). SDL
+  3.4.20 or newer is needed: older ones took the monitor for a new launch, ran the app a second time inside itself and
+  crashed (found on build 18, 2026-12-13).
 - **The internet lobby:** curl built on mbedTLS 3.6 (CMake `SPIKEOUT_CURL_MBEDTLS`, on for iOS: curl 8.15 has no
   Apple TLS left), trusting the app's own list of authorities (`assets/certs/cacert.pem`, Mozilla's as curl
   publishes it at https://curl.se/ca/cacert.pem; iOS gives apps no file of them). Refresh it now and then. Tried on

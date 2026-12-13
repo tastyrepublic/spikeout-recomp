@@ -387,10 +387,16 @@ if(SPIKEOUT_FRONTEND OR SPIKEOUT_GPU)
         if(SPIKEOUT_IOS)
             # (the game never uses a camera: without SDL's, the App Store doesn't ask the iPad app why it would)
             set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+            # (3.4.20 at least: before it an external monitor, extended or mirrored, ran the whole app a second time inside
+            # itself, its screen taken for a new launch, and it crashed: SDL's issue 16465. The computers' SDL stays the
+            # one tested there until their next round of tests)
+            set(SPIKEOUT_SDL_TAG release-3.4.22)
+        else()
+            set(SPIKEOUT_SDL_TAG release-3.4.16)
         endif()
         FetchContent_Declare(SDL3
             GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-            GIT_TAG release-3.4.16
+            GIT_TAG ${SPIKEOUT_SDL_TAG}
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(SDL3)
     endif()
