@@ -6770,6 +6770,19 @@ int main(int argc, char** argv) {
                 if (wait > 0 && wait < 25'000'000) {
                     SDL_DelayPrecise(static_cast<Uint64>(wait));
                     SDL_PumpEvents();
+#ifdef SPIKEOUT_GPU
+                    // (a touch screen's buttons too: a pad's state is the newest by itself, a finger's comes as events.
+                    // They were left for after the frame, up to a frame late; the owner's iPad, 2026-12-13)
+                    if (menu_ready && !menu.is_open() && !touch.editing()) {
+                        const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
+                        if (set) {
+                            SDL_Event f;
+                            while (SDL_PeepEvents(&f, 1, SDL_GETEVENT, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED) > 0)
+                                touch.handle(f, false);
+                            touch_held = touch.held();
+                        }
+                    }
+#endif
                     const auto at = std::chrono::steady_clock::now();
                     read_inputs(shared, focus, settings, player_pads(), at < test_until, at < service_until, touch_held);
                 }
