@@ -21,6 +21,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # on mbedTLS (SPIKEOUT_CURL_MBEDTLS). Not yet: the in-game update (TestFlight and the App Store update it).
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(SPIKEOUT_IOS ON)
+    enable_language(OBJC)   # (SDL's; here already, for its flags below)
     enable_language(OBJCXX) # (tools/ios_files.mm: the Files app's picker)
     add_compile_definitions(SPIKEOUT_IOS)
     set(SPIKEOUT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -29,9 +30,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # (an archive for TestFlight holds the app alone, under Products/Applications: every library left out of it,
     # the app put back in, spikeout-interp below; else Xcode makes a "generic" archive it won't upload)
     set(CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL YES)
-    # (a dSYM in the archive: TestFlight's crash reports name the functions)
+    # (a dSYM in the archive: TestFlight's crash reports name the functions. With -g in every language's flags: without
+    # it there CMake writes GCC_GENERATE_DEBUGGING_SYMBOLS = NO in each target, over any setting for the whole project,
+    # and builds 8 to 19 had none. The code made is the same, and the symbols stay out of the app)
     set(CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym")
-    set(CMAKE_XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS YES)
+    foreach(_lang C CXX OBJC OBJCXX)
+        string(APPEND CMAKE_${_lang}_FLAGS " -g")
+    endforeach()
 else()
     set(SPIKEOUT_IOS OFF)
 endif()

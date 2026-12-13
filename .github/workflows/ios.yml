@@ -80,6 +80,11 @@ jobs:
             -archivePath "$RUNNER_TEMP/Spikeout.xcarchive" archive
           find "$RUNNER_TEMP/Spikeout.xcarchive" -maxdepth 4 -not -path '*/dSYMs/*' | head -40
           test -d "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app"
+          # (the app's debug symbols, for TestFlight's crash reports: there, and this very build's)
+          app_id=$(dwarfdump --uuid "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Spikeout" | awk '{print $2}')
+          sym_id=$(dwarfdump --uuid "$RUNNER_TEMP/Spikeout.xcarchive/dSYMs/Spikeout.app.dSYM" 2>/dev/null | awk '{print $2}') || true
+          if [ -n "$app_id" ] && [ "$app_id" = "$sym_id" ]; then echo "debug symbols: $sym_id, the app's"
+          else echo "::warning::no debug symbols for the app ($app_id; found: ${sym_id:-none}): crash reports won't name functions"; fi
           /usr/libexec/PlistBuddy -c Print "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Info.plist"
       - name: Upload to TestFlight
         if: env.SIGN == 'true'
