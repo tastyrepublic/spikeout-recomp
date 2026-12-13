@@ -3,6 +3,7 @@
 # - With the signing secrets (docs/building-ios.md, "Signing and TestFlight") and not a pull request: archived,
 #   signed with the owner's distribution certificate and App Store profile, and uploaded to TestFlight (internal
 #   testers at once; outside ones only once the owner sends a build to Apple's beta review), the run's number its build number.
+#   A branch named ios-test-*: all of it but the upload, to try a change of the build.
 # - Without them (a pull request, a fork): an unsigned .ipa, kept as the run's artifact.
 name: iOS
 
@@ -84,10 +85,13 @@ jobs:
           app_id=$(dwarfdump --uuid "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Spikeout" | awk '{print $2}')
           sym_id=$(dwarfdump --uuid "$RUNNER_TEMP/Spikeout.xcarchive/dSYMs/Spikeout.app.dSYM" 2>/dev/null | awk '{print $2}') || true
           if [ -n "$app_id" ] && [ "$app_id" = "$sym_id" ]; then echo "debug symbols: $sym_id, the app's"
-          else echo "::warning::no debug symbols for the app ($app_id; found: ${sym_id:-none}): crash reports won't name functions"; fi
+          else
+            echo "::warning::no debug symbols for the app ($app_id; found: ${sym_id:-none}): crash reports won't name functions"
+            find build-ios "$HOME/Library/Developer/Xcode/DerivedData" -name '*.dSYM' 2>/dev/null | head || true # (made, but elsewhere?)
+          fi
           /usr/libexec/PlistBuddy -c Print "$RUNNER_TEMP/Spikeout.xcarchive/Products/Applications/Spikeout.app/Info.plist"
       - name: Upload to TestFlight
-        if: env.SIGN == 'true'
+        if: env.SIGN == 'true' && !startsWith(github.ref_name, 'ios-test-')
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

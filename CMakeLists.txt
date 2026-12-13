@@ -32,7 +32,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL YES)
     # (a dSYM in the archive: TestFlight's crash reports name the functions. With -g in every language's flags: without
     # it there CMake writes GCC_GENERATE_DEBUGGING_SYMBOLS = NO in each target, over any setting for the whole project,
-    # and builds 8 to 19 had none. The code made is the same, and the symbols stay out of the app)
+    # and the uploads up to build 19 had none. The code made is the same, and the symbols stay out of the app. The other
+    # half: CONFIGURATION_BUILD_DIR, spikeout-interp below)
     set(CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym")
     foreach(_lang C CXX OBJC OBJCXX)
         string(APPEND CMAKE_${_lang}_FLAGS " -g")
@@ -716,6 +717,8 @@ if(SPIKEOUT_INTERP)
                 XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${SPIKEOUT_TEAM_ID}"
                 XCODE_ATTRIBUTE_ENABLE_BITCODE NO
                 XCODE_ATTRIBUTE_SKIP_INSTALL NO
+                # (Xcode's own folder, not CMake's fixed one: an archive takes the dSYM only from its own, build 20 had none)
+                XCODE_ATTRIBUTE_CONFIGURATION_BUILD_DIR "$(inherited)"
                 XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)")
             # (signed by hand for TestFlight (.github/workflows/ios.yml): the App Store profile's name, set on the app
             # alone: a profile given to every target on xcodebuild's command line is refused by the static libraries)
