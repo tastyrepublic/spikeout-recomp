@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef _WIN32
@@ -26,6 +27,9 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
 #endif
 
 namespace net {
@@ -76,10 +80,19 @@ std::string Address::str() const {
 
 std::vector<Address> broadcast_addresses(uint16_t port) {
     start();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // This machine (127.255.255.255). Not everywhere (255.255.255.255) on an iPad: without Apple's multicast entitlement
+    // (refused, 2026-12-12) it fails (error 65, no route to host), while each network's own broadcast address, below,
+    // goes out (measured on iPadOS, 2026-12-13).
+    std::vector<Address> out{{0x7FFFFFFFu, port}};
+#else
     std::vector<Address> out{{0xFFFFFFFFu, port}, {0x7FFFFFFFu, port}}; // everywhere, and this machine (127.255.255.255)
+#endif
     auto add = [&](uint32_t ip, uint32_t mask) {
         const Address a{ip | ~mask, port};
-        if (mask && std::find(out.begin(), out.end(), a) == out.end()) out.push_back(a);
+        // (a network of this machine alone, 255.255.255.255: a VPN's or a phone line's. No one else is there, and sending to
+        // it, to ourselves, always works: Announcing would take it for a beacon got out)
+        if (mask && mask != 0xFFFFFFFFu && std::find(out.begin(), out.end(), a) == out.end()) out.push_back(a);
     };
 #ifdef _WIN32
     ULONG size = 16 * 1024;
@@ -229,6 +242,11 @@ bool UdpSocket::open(uint16_t port, bool shared) {
     getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
     port_ = ntohs(a.sin_port);
     return true;
+}
+
+bool UdpSocket::test_no_broadcast() {
+    static const bool off = std::getenv("SPIKEOUT_TEST_NO_BROADCAST") != nullptr;
+    return off;
 }
 
 bool UdpSocket::send_to(const Address& to, std::span<const uint8_t> data) {

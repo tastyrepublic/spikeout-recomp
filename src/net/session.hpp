@@ -89,13 +89,18 @@ struct GameInfo {
     uint8_t difficulty = 0; // the room's arcade difficulty + 1 (1 easiest - 5 hardest; 0 not known: an older build's)
 };
 
-// Listens for games on the networks this machine is on.
+// Listens for games on the networks this machine is on. A game is listed until its host says it has closed it (kClosed,
+// as it leaves), or isn't heard for 3 s (its machine gone without a word).
 class Discovery {
 public:
     bool open(); // false: the port can't be had (error())
     const std::string& error() const { return socket_.error(); }
-    // The games heard from in the last few seconds (call it now and then).
+    // The games heard from in the last few seconds. Call it all the time, not only while a list shows: a beacon counts
+    // as heard when it is read.
     std::vector<GameInfo> poll();
+    // The game `session` is no longer hosted at port `port` (this machine's own, as it leaves it): off the list at once.
+    // The same game at another port (the room's next host's) is listed as ever.
+    void closed(uint64_t session, uint16_t port);
 
 private:
     UdpSocket socket_;
@@ -104,6 +109,7 @@ private:
         std::chrono::steady_clock::time_point at;
     };
     std::map<uint64_t, Heard> games_;
+    std::map<std::pair<uint64_t, uint16_t>, std::chrono::steady_clock::time_point> closed_; // (their last beacons, come late)
 };
 
 // What every machine starts its boards from: the same for all.
@@ -175,7 +181,9 @@ public:
         // The host: a joiner (or a spectator, kWatcherBase + its number) saw the game's Communication error just after its
         // join and asks for a report of ours (ask_report): its frame and what it saw
         std::function<void(uint8_t seat, uint64_t frame, std::string why)> report_wanted;
-        std::function<void(const std::string&)> log; // what happened, for the frontend
+        std::function<void(const std::string&)> log; // what happened, for the frontend (the window's room page shows it)
+        // Only for the log file, never shown to the player: a send that failed (the room goes on; unset: log's)
+        std::function<void(const std::string&)> detail;
     };
 
     explicit Session(Callbacks callbacks, uint64_t build);
@@ -474,6 +482,8 @@ public:
     // This machine hosts the room: from the start, or since the host left a
     // game in progress (host migration: the lowest seat still connected).
     bool hosting() const;
+    // The host: its room's beacons reach no one (net::Announcing): a room on this network can't be found.
+    bool unannounced() const;
     // The seat whose machine hosts the room now (host migration changes it; 0xFF: not known yet).
     uint8_t host_seat() const;
     // A player in a room whose game hadn't started: the host closed it (or

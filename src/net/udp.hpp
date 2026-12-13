@@ -24,9 +24,29 @@ struct Address {
 };
 
 // The broadcast address of each network this machine is on (a LAN, a
-// hotspot it made or joined), and 255.255.255.255: a datagram sent to each
+// hotspot it made or joined), and 255.255.255.255 (not on iOS): a datagram sent to each
 // reaches every machine on them. Loopback included (games on this machine).
 std::vector<Address> broadcast_addresses(uint16_t port);
+
+// Whether a room's beacons get out: none did for a few rounds (no network; an iPad's Local Network permission off), so
+// no one on this network can find it and its host is told. One address of several failing is no trouble.
+class Announcing {
+public:
+    void sent(const Address& to, bool ok) { // (loopback: this machine only, not counted)
+        if (!to.loopback()) tried_ = true, out_ = out_ || ok;
+    }
+    // A round's end; `network`: it had an address beyond this machine. (Nothing tried, a test's line holding it: as before.)
+    void round(bool network) {
+        if (out_) failed_ = 0;
+        else if (tried_ || !network) ++failed_;
+        tried_ = out_ = false;
+    }
+    bool failing() const { return failed_ >= 3; }
+
+private:
+    bool tried_ = false, out_ = false;
+    int failed_ = 0;
+};
 
 // This machine's own addresses on those networks (loopback first).
 std::vector<uint32_t> local_addresses();
@@ -53,6 +73,8 @@ public:
     const std::string& error() const { return error_; }
 
     bool send_to(const Address& to, std::span<const uint8_t> data);
+    // Tests: SPIKEOUT_TEST_NO_BROADCAST=1, as a machine whose beacons reach no one.
+    static bool test_no_broadcast();
     // (the system's error code of the last send that failed: WSAGetLastError on Windows, errno elsewhere; 0 cut short)
     int last_send_error() const { return last_send_error_; }
     struct Datagram {

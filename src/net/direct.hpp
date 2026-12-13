@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -49,8 +50,12 @@ public:
     explicit DirectDiscovery(uint64_t build) : build_(build) {}
     bool open();
     const std::string& error() const { return socket_.error(); }
-    // The rooms heard from in the last few seconds (call it now and then).
+    // The rooms heard from in the last few seconds. Call it all the time, not only while a list shows: a beacon counts as
+    // heard when it is read (read only as the page opened, the beacons kept meanwhile showed rooms long closed).
     std::vector<DirectRoomInfo> poll();
+    // The room `session` is closed (its host says so as it leaves, kClosed; this machine's own, as it leaves it): off the
+    // list at once.
+    void closed(uint64_t session);
 
 private:
     uint64_t build_;
@@ -60,6 +65,7 @@ private:
         std::chrono::steady_clock::time_point at;
     };
     std::vector<Heard> rooms_;
+    std::map<uint64_t, std::chrono::steady_clock::time_point> closed_; // (their last beacons, come late)
 };
 
 class DirectRoom {
@@ -108,6 +114,7 @@ public:
     bool join(const std::vector<Address>& hosts, const std::string& name);
     const std::string& error() const { return error_; }
     uint16_t port() const;
+    uint64_t session() const; // the room's id, as its beacons have it
 
     View view() const;
     // This player ready (or not any more), before the start.
@@ -117,6 +124,8 @@ public:
     // The host: start the room (false: it can't, can_start says why).
     bool start();
     bool started() const;
+    // The host: the room's beacons reach no one (net::Announcing): it can't be found on this network.
+    bool unannounced() const;
 
     // ---- The link, from the game thread ----
     // The boards' own link test: to the next seat, in order; and the next from the seat before (waits).

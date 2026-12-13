@@ -31,10 +31,12 @@ using Clock = std::chrono::steady_clock;
 // (2026-11-06) a one-board player's reliable goodbye, sent in one burst as it quit, never came (2 pieces queued, so
 // not its window), and the others held kDropInGame for it; with this datagram too it came. A build without it
 // ignores the type.)
+// (kClosed: a host leaving, to every network its beacons go to: the game is no longer at its port, off the lists at once
+// (Discovery; they kept it 3 s). The room may go on at another port, its next host's. A build without it ignores the type.)
 // (kUrgent: a drop's messages (kSuspect, kHave, kIdle) as datagrams too, beside the reliable ones: in internet tests a
 // player's goodbye held the others 2-5 s, those waiting behind one-board backups' pieces in the reliable channel,
 // 2026-11-07; each harmless twice)
-enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9 };
+enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10 };
 constexpr uint8_t kNoSeat = 0xFF;
 
 // Control messages, on the reliable channel.
@@ -399,6 +401,8 @@ struct Session::Impl {
     Clock::time_point last_punch{};
     Clock::time_point last_join{}, last_beacon{};
     std::vector<Address> beacon_targets; // (the host: every network's broadcast address)
+    Announcing announcing;
+    bool in_beacon = false;
     Clock::time_point targets_asked{};
 
     // A rate for bulk sending (Impl::cap_take): bytes a second, and the bytes allowed now.
@@ -689,6 +693,11 @@ struct Session::Impl {
         events::add(events::Kind::note, 0xFF, 0xFF, 0, 0, s); // (the timeline of a problem report: net/event_log.hpp)
         if (cb.log) cb.log(s);
     }
+    void detail(const std::string& s) { // (Callbacks::detail)
+        events::add(events::Kind::note, 0xFF, 0xFF, 0, 0, s);
+        if (cb.detail) cb.detail(s);
+        else if (cb.log) cb.log(s);
+    }
 
     // ---- Sending ----
 
@@ -788,14 +797,23 @@ struct Session::Impl {
         static const bool relay_only = std::getenv("SPIKEOUT_TEST_RELAY_ONLY") != nullptr;
         const bool through_relay = to.relayed || (relay_only && !stun::is_stun(data) && turn && turn->relayed());
         if (through_relay && turn) turn->send_to(Address{to.ip, to.port}, data, turn_send());
-        else if (!socket.send_to(to, data)) {
+        else {
+            const bool sent = socket.send_to(to, data);
+            note_send(to, sent);
+            if (in_beacon) announcing.sent(to, sent && !UdpSocket::test_no_broadcast());
+        }
+    }
+    void note_send(const Address& to, bool sent) {
+        if (!sent) {
             ++send_failures;
             // (each error code said the first time, with the kind of address (no address itself), and counted: issue
             // 23's "57 sends failed" said nothing of why)
             const int code = socket.last_send_error();
             if (send_errors[code]++ == 0)
-                log("a send failed: system error " + std::to_string(code) + " (to " +
-                    (private_address(to.ip) ? "an address on this network" : "an internet address") + ")");
+                detail("a send failed: system error " + std::to_string(code) + " (to " +
+                       (to.ip == 0xFFFFFFFFu       ? "everyone on this network"
+                        : private_address(to.ip) ? "an address on this network"
+                                                 : "an internet address") + ")");
         }
     }
     std::string send_errors_text() const { // ("error N xM, ...": the failed sends' codes)
@@ -2880,7 +2898,7 @@ struct Session::Impl {
                     std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - read_from).count()) + " ms");
             const auto now = Clock::now();
             send_held(now); // (tests: SPIKEOUT_TEST_LATENCY's, due)
-            if (is_host && now - last_beacon > kBeaconEvery) beacon(now);
+            if (is_host && !leaving && now - last_beacon > kBeaconEvery) beacon(now);
             if (joining && my_seat == kNoSeat && my_watch == kNoSeat && !leaving && now - last_join > kJoinRetry) {
                 last_join = now; // (to every address the host may be at: the first to answer is where it is)
                 Writer w = header(kJoin, session, kNoSeat);
@@ -2995,6 +3013,19 @@ struct Session::Impl {
         w.u8(static_cast<uint8_t>(watcher_count()));
         w.u8(stage), w.u8(area); // (the game's stage and area, Session::set_stage: shown in the list)
         w.u8(difficulty);        // (the room's difficulty + 1, Session::set_difficulty: release 6; older builds stop before it)
+        in_beacon = true;
+        for (const Address& a : beacon_targets) send(a, w);
+        in_beacon = false;
+        const bool was = announcing.failing();
+        announcing.round(std::any_of(beacon_targets.begin(), beacon_targets.end(), [](const Address& a) { return !a.loopback(); }));
+        if (announcing.failing() != was)
+            detail(was ? "the room's announcements get out again" : "the room's announcements reach no one on this network");
+    }
+    // The host leaving: off the lists (kClosed; said several times, as the goodbye).
+    void say_closed() {
+        if (!is_host) return;
+        Writer w = header(kClosed, session, my_seat);
+        w.u16(socket.port());
         for (const Address& a : beacon_targets) send(a, w);
     }
 
@@ -3017,30 +3048,44 @@ struct Session::Impl {
 
 bool Discovery::open() { return socket_.open(kDiscoveryPort, true); }
 
+void Discovery::closed(uint64_t session, uint16_t port) {
+    closed_[{session, port}] = Clock::now();
+    if (const auto it = games_.find(session); it != games_.end() && it->second.info.host.port == port) games_.erase(it);
+}
+
 std::vector<GameInfo> Discovery::poll() {
     const auto now = Clock::now();
     while (auto d = socket_.receive()) {
         Reader r(d->data.data(), d->data.size());
-        if (r.u8() != 'S' || r.u8() != 'K' || r.u8() != kProtocol || r.u8() != kBeacon) continue;
+        if (r.u8() != 'S' || r.u8() != 'K' || r.u8() != kProtocol) continue;
+        const uint8_t type = r.u8();
+        if (type != kBeacon && type != kClosed) continue;
         GameInfo g;
         g.session = r.u64();
         r.u8(); // (seat)
+        if (type == kClosed) {
+            const uint16_t port = r.u16();
+            if (r.ok()) closed(g.session, port);
+            continue;
+        }
         g.build = r.u64();
         g.name = r.str();
         g.seats = r.u8(), g.taken = r.u8(), g.started = r.u8() != 0;
         const uint16_t port = r.u16();
-        if (!r.ok()) continue;
+        if (!r.ok() || closed_.contains({g.session, port})) continue; // (closed: a beacon from before, come after)
         g.watchers = r.left() ? r.u8() : 0;
         g.stage = r.left() ? r.u8() : 0;
         g.area = r.left() ? r.u8() : 0;
         g.difficulty = r.left() ? r.u8() : 0;
         g.host = {d->from.ip, port};
         // The same game heard on several networks (this machine's loopback
-        // and its LAN): keep one address, preferring loopback.
+        // and its LAN): keep one address, preferring loopback. (At the same port: the room's next host, on another
+        // machine, isn't at the last one's address here.)
         auto it = games_.find(g.session);
-        if (it != games_.end() && it->second.info.host.loopback() && !g.host.loopback()) g.host = it->second.info.host;
+        if (it != games_.end() && it->second.info.host.loopback() && !g.host.loopback() && it->second.info.host.port == port) g.host = it->second.info.host;
         games_[g.session] = {g, now};
     }
+    std::erase_if(closed_, [&](const auto& c) { return now - c.second > std::chrono::seconds(10); });
     std::vector<GameInfo> out;
     for (auto it = games_.begin(); it != games_.end();) {
         if (now - it->second.at > std::chrono::seconds(3)) {
@@ -3749,6 +3794,7 @@ void Session::leave() {
         std::lock_guard guard(m.lock);
         if (m.leaving || !m.socket.is_open()) return;
         m.leaving = true;
+        m.say_closed();
         Writer w;
         w.u8(kBye);
         m.send_all(w.out);
@@ -3785,6 +3831,7 @@ void Session::leave() {
         for (uint8_t s = 0; s < kMaxSeats; ++s)
             if (s != m.my_seat && m.peers[s].present && !m.peers[s].dropped && m.my_watch == kNoSeat)
                 m.send_peer(m.peers[s], header(kGoodbye, m.session, m.me()));
+        m.say_closed();
         m.send_held(now);
     }
     std::lock_guard guard(m.lock);
@@ -4001,6 +4048,12 @@ bool Session::watch(const GameInfo& game, const std::string& name) {
         impl_->watch_mode = true;
     }
     return join(game, name);
+}
+
+bool Session::unannounced() const {
+    const Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    return m.is_host && m.announcing.failing();
 }
 
 bool Session::hosting() const {

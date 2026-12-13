@@ -272,6 +272,9 @@ public:
         cb.log = [this](const std::string& s) {
             if (log_) log_(s);
         };
+        // (the log file's only: through log_ the window's room page showed it, "a send failed: system error 65" in place of
+        // "waiting for players" on an iPad whose room was open and fine, 2026-12-13)
+        cb.detail = [](const std::string& s) { std::printf("net: %s\n", s.c_str()); };
         cb.report_wanted = [this](uint8_t seat, uint64_t frame, std::string why) { // (the host: a joiner's error just after joining)
             const std::string who = seat >= ::net::kMaxSeats ? "a spectator" : "seat " + std::to_string(seat + 1);
             const std::string what = who + " saw the game's Communication error just after joining, at frame " + std::to_string(frame) +

@@ -1,6 +1,7 @@
 #include "test.hpp"
 
 #include "net/digest.hpp"
+#include "net/direct.hpp"
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
@@ -420,6 +421,136 @@ TEST_CASE("net session: the host leaving a game in progress, the room goes on: a
                           : f < 51 + kDropHeld   ? in == last
                                                  : in == InputBytes{0xFF, 0xFF, 0xFF, 0xFF});
     CHECK(right);
+}
+
+TEST_CASE("net session: a failed send is for the log file only, not the room page") {
+    std::mutex lock;
+    std::string shown, detail;
+    Session::Callbacks cb;
+    cb.log = [&](const std::string& s) { std::lock_guard g(lock); shown += s + "\n"; };
+    cb.detail = [&](const std::string& s) { std::lock_guard g(lock); detail += s + "\n"; };
+    Session s(std::move(cb), 42);
+    CHECK(s.join(GameInfo{1, 42, "host", 2, 1, false, Address{0, 0}, {}}, "a")); // (0.0.0.0:0: no system sends to it)
+    bool told = false;
+    for (int i = 0; i < 300 && !told; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::lock_guard g(lock);
+        told = detail.find("a send failed") != std::string::npos;
+    }
+    CHECK(told);
+    std::lock_guard g(lock);
+    CHECK(shown.find("a send failed") == std::string::npos);
+}
+
+TEST_CASE("net lists: a room's beacons getting out to no one is told, one address failing isn't") {
+    const Address here{0x7FFFFFFFu, 1}, lan{0xC0A801FFu, 1}, all{0xFFFFFFFFu, 1};
+    Announcing a;
+    auto round = [&](bool lan_ok, bool all_ok) { a.sent(here, true), a.sent(lan, lan_ok), a.sent(all, all_ok), a.round(true); };
+    for (int i = 0; i < 5; ++i) round(true, false); // (an iPad's 255.255.255.255)
+    CHECK(!a.failing());
+    round(false, false), round(false, false);
+    CHECK(!a.failing()); // (a moment's trouble)
+    round(false, false);
+    CHECK(a.failing());
+    round(true, false);
+    CHECK(!a.failing());
+    for (int i = 0; i < 3; ++i) a.sent(here, true), a.round(false); // (no network but this machine)
+    CHECK(a.failing());
+}
+
+// The lists of games on this network (Discovery, DirectDiscovery), on real broadcasts. Rooms looked for by their id:
+// others on the network, or other tests, may be announcing theirs.
+namespace {
+template <class List> const typename List::value_type* listed(const List& list, uint64_t session) {
+    for (const auto& g : list)
+        if (g.session == session) return &g;
+    return nullptr;
+}
+// Whether the room is listed (or not, `there` false) within `ms`, the list read all the time.
+template <class D> bool becomes(D& discovery, uint64_t session, bool there, int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    do {
+        if ((listed(discovery.poll(), session) != nullptr) == there) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < until);
+    return false;
+}
+} // namespace
+
+TEST_CASE("net lists: a closed game leaves the list at once and stays away, another's stays") {
+    Discovery list;
+    CHECK(list.open());
+    auto host = std::make_unique<Session>(Seen{}.callbacks(), 42);
+    Session other(Seen{}.callbacks(), 42);
+    CHECK(host->host("host", 2));
+    CHECK(other.host("other", 2));
+    const uint64_t id = host->session_id(), other_id = other.session_id();
+    CHECK(becomes(list, id, true, 3000));
+    CHECK(becomes(list, other_id, true, 3000));
+    list.closed(other_id, static_cast<uint16_t>(other.port() ^ 1)); // (another port's: not this one)
+    CHECK(listed(list.poll(), other_id) != nullptr);
+    host->leave(); // (the list hears it: nothing told it here)
+    CHECK(becomes(list, id, false, 100));
+    CHECK(listed(list.poll(), other_id) != nullptr);
+    host.reset();
+    CHECK(!becomes(list, id, true, 1500));
+    CHECK(listed(list.poll(), other_id) != nullptr);
+}
+
+TEST_CASE("net lists: a game whose host left is listed again from its next host") {
+    Discovery list;
+    CHECK(list.open());
+    Seen host_seen, a_seen;
+    auto host = std::make_unique<Session>(host_seen.callbacks(), 42);
+    CHECK(host->host("host", 2));
+    const uint64_t id = host->session_id();
+    const uint16_t old_port = host->port();
+    Session a(a_seen.callbacks(), 42);
+    CHECK(a.join(GameInfo{id, 42, "host", 2, 1, false, Address{0x7F000001u, old_port}, {}}, "a"));
+    for (int i = 0; i < 300 && host->ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host->start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) host->local_input(f, {0x11, 0xFF, 0xFF, 0xFF}), a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF});
+    CHECK(becomes(list, id, true, 3000));
+    host->leave();
+    list.closed(id, old_port); // (as the window's own list is told)
+    host.reset();
+    CHECK(becomes(list, id, true, 5000));
+    const auto games = list.poll();
+    const GameInfo* g = listed(games, id);
+    CHECK(g && g->host.port == a.port());
+}
+
+TEST_CASE("net lists: an arcade link room closed leaves the list at once, another's stays") {
+    DirectDiscovery list(42);
+    CHECK(list.open());
+    auto room = std::make_unique<DirectRoom>(42);
+    DirectRoom other(42);
+    CHECK(room->host("host", 2));
+    CHECK(other.host("other", 2));
+    const uint64_t id = room->session();
+    CHECK(becomes(list, id, true, 3000));
+    CHECK(becomes(list, other.session(), true, 3000));
+    room->leave();
+    CHECK(becomes(list, id, false, 100));
+    room.reset();
+    CHECK(!becomes(list, id, true, 1500));
+    CHECK(listed(list.poll(), other.session()) != nullptr);
+}
+
+// The owner's report (2026-12-13): the list not read while in the room, its own beacons kept until it was, and the room
+// just closed shown for 3 s.
+TEST_CASE("net lists: an arcade link room closed before the list is read isn't shown") {
+    DirectDiscovery list(42);
+    CHECK(list.open());
+    auto room = std::make_unique<DirectRoom>(42);
+    CHECK(room->host("host", 2));
+    const uint64_t id = room->session();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    room->leave();
+    room.reset();
+    CHECK(listed(list.poll(), id) == nullptr);
+    CHECK(!becomes(list, id, true, 500));
 }
 
 TEST_CASE("net update: versions compared as the releases' tags, the newest newer release found in GitHub's list") {

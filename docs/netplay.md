@@ -169,7 +169,14 @@ library (`src/net/`, `tools/netplay.hpp`).
   had come with one that never ran, silent until a reload.
 - **Finding games, on this network:** a host broadcasts on every network
   this machine is on (port 47326, once a second); "Join a game nearby"
-  lists them. No internet needed (a LAN, one device's hotspot).
+  lists them. No internet needed (a LAN, one device's hotspot). A host
+  leaving says so to the same networks (`kClosed`, with its port: the game
+  may go on at its next host's), and every list drops the game at once; a
+  host gone without a word leaves it 3 s after its last broadcast. The
+  arcade link's rooms do the same (port 47327). Broadcasts getting out to
+  no network for 3 s (no network; an iPad's Local Network permission off)
+  are said in the room's Status; one address of several failing is only in
+  the log (an iPad's 255.255.255.255, which iOS blocks: not sent there).
 - **Finding games, on the internet:** the lobby, a Cloudflare Worker with
   one Durable Object (`lobby/src/index.js`, free plan; WebSocket hibernation
   so idle players cost nothing). Hosting gives a 6-letter code; a game is

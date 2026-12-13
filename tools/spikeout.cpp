@@ -4011,7 +4011,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<NetGame> netgame;
     // ---- Direct connect (docs/direct-connect.md): a room of friends, each computer its own cabinet only ----
     std::unique_ptr<net::DirectRoom> direct_room;
-    std::unique_ptr<net::DirectDiscovery> direct_discovery; // (rooms on this network, while the page is open)
+    std::unique_ptr<net::DirectDiscovery> direct_discovery; // (rooms on this network, from the Arcade link page's first opening)
     int direct_seats = 2;
     bool direct_running = false;
     bool direct_close_asked = false; // (the window's close asked for, the game going: Leave closes it)
@@ -4025,6 +4025,7 @@ int main(int argc, char** argv) {
     int direct_where = 0; // (hosting: 0 this network, 1 the internet listed, 2 the internet by its code only)
     std::unique_ptr<net::LobbyClient> direct_browser;
     std::vector<net::Json> direct_listed;
+    std::string direct_closed_code; // (our last room's, closed: a list asked for before it closed still has it)
     bool direct_list_asked = false;
     std::chrono::steady_clock::time_point direct_list_at{};
     const uint64_t direct_build = tools::direct_build_id(tools::build_id(roms, tools::game_functions().size(), nullptr));
@@ -4568,7 +4569,11 @@ int main(int argc, char** argv) {
         netgame->play->on_problem(nullptr);
         if (netgame->running && settings.send_reports >= 1 && (!test_run || report_test)) keep_game_reports();
         parting();
+        const bool hosted = netgame->session().hosting(); // (now: the host may have changed)
         netgame->session().leave();
+        // (ours: off this computer's own list at once, as the others' (kClosed). With players still in it the game goes on
+        // at its next host, listed from there)
+        if (hosted && discovery) discovery->closed(netgame->session().session_id(), netgame->session().port());
         net::events::record_to(""); // (the game's timeline file finished: NAME.events beside its recording)
         if (netgame->running)
             reset_game([&] {
@@ -5873,9 +5878,21 @@ int main(int argc, char** argv) {
     };
     // Network play: a game offered or joined, as it gathers its players.
     std::function<ui::MenuPage()> make_root; // (the main menu: root_page, below)
+    // (a room on this network whose beacons reach no one: said in the room, its host waiting for players who can't see it)
+#ifdef SPIKEOUT_IOS
+    const char* const kUnannounced = "Not visible: check Wi-Fi and Local Network in Settings";
+#else
+    const char* const kUnannounced = "Others can't see this room: check your network";
+#endif
     auto lobby_page = [&] {
         ui::MenuPage p{"Network game", "", {}};
-        p.items.push_back({"Status", "", [&] { return netgame ? netgame->get_status() : std::string("Left"); }, {}, {}, true});
+        p.items.push_back({"Status", "", [&] {
+                               if (!netgame) return std::string("Left");
+                               if (netgame->host && !netgame->internet && !netgame->running && netgame->session().unannounced())
+                                   return std::string(kUnannounced);
+                               return netgame->get_status();
+                           },
+                           {}, {}, true});
         if (netgame && netgame->spectator) { // (watching: who plays, whose screen this is, and stopping)
             for (std::size_t s = 0; s < net::kMaxSeats; ++s)
                 p.items.push_back({"Seat " + std::to_string(s + 1), "Left / Right (a pad's shoulders) change whose screen you watch.",
@@ -6156,8 +6173,17 @@ int main(int argc, char** argv) {
         if (!direct_room) return;
         if (direct_worker.joinable()) direct_worker.join(); // (going to the lobby: its answer first, some seconds at most)
         direct_busy = false;
+        // (a room of ours: off this computer's own lists at once, as the others' (kClosed); the lobby's list here is from
+        // before, asked for again)
+        const bool ours = direct_room->view().my_seat == 0;
+        if (ours && direct_lobby && !direct_lobby->code.empty()) {
+            std::erase_if(direct_listed, [&](const net::Json& g) { return g["code"].as_string() == direct_lobby->code; });
+            direct_closed_code = direct_lobby->code;
+            direct_list_at = {};
+        }
         direct_lobby.reset(); // (the room's listing goes with the lobby's connection)
         direct_room->leave();
+        if (ours && direct_discovery) direct_discovery->closed(direct_room->session());
         if (direct_running)
             reset_game([&] {
                 shared.direct = nullptr;
@@ -6235,6 +6261,7 @@ int main(int argc, char** argv) {
                                if (!w.ended.empty()) return w.ended;
                                if (w.my_seat == 0xFF) return std::string("Joining...");
                                if (w.started) return std::string("Playing");
+                               if (!direct_lobby && direct_room->unannounced()) return std::string(kUnannounced);
                                std::string why;
                                if (w.my_seat == 0) return direct_room->can_start(&why) ? std::string("Everyone is ready") : why;
                                return std::string(w.seat[w.my_seat].ready ? "Ready: waiting for the host" : "Not ready");
@@ -7479,7 +7506,20 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // The rooms and games on this network, read all the time (a beacon counts as heard when it is read); one come or
+        // gone: its list made again now, not at its next turn.
         static auto direct_refreshed = now;
+        {
+            auto changed_ids = [](const auto& list, std::vector<uint64_t>& ids) {
+                std::vector<uint64_t> now_ids;
+                for (const auto& g : list) now_ids.push_back(g.session);
+                std::sort(now_ids.begin(), now_ids.end());
+                return std::exchange(ids, now_ids) != now_ids;
+            };
+            static std::vector<uint64_t> direct_ids, nearby_ids;
+            if (direct_discovery && changed_ids(direct_discovery->poll(), direct_ids)) direct_refreshed = {};
+            if (discovery && changed_ids(discovery->poll(), nearby_ids)) join_refreshed = {};
+        }
         if (menu_ready && menu.is_open() && now - direct_refreshed >= std::chrono::milliseconds(250)) {
             if (menu.top_name() == "Arcade link room") {
                 direct_refreshed = now;
@@ -7489,6 +7529,9 @@ int main(int argc, char** argv) {
                 if (direct_browser && direct_browser->connected()) { // (the lobby's list: asked every 5 s, its answer taken)
                     if (auto answer = direct_browser->wait_for("games", 0); answer && (*answer)["t"].as_string() == "games") {
                         direct_listed = (*answer)["games"].items();
+                        std::erase_if(direct_listed, [&](const net::Json& g) {
+                            return !direct_closed_code.empty() && g["code"].as_string() == direct_closed_code;
+                        });
                         direct_list_asked = false;
                     }
                     if (!direct_list_asked && now - direct_list_at > std::chrono::seconds(5)) {
@@ -7729,8 +7772,6 @@ int main(int argc, char** argv) {
             }
         }
         lap("the room, the lobby");
-        if (discovery) discovery->poll(); // (games heard of, for the nearby list)
-        lap("nearby games");
 #ifdef SPIKEOUT_GPU
         // The log (player reports): each other player's link as it is first known or changes (on this network, direct
         // over the internet, or through the relay; the round trip), and a line a minute: each seat's link, round trip

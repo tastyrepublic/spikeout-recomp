@@ -50,6 +50,7 @@ enum Kind : uint8_t {
     kBye,        // leaving
     kBeacon,     // host -> every network it is on (kDirectDiscoveryPort): build, room, name, seats, taken, started, port
     kPunch,      // host -> a joiner's addresses (the lobby's): only to open the host's router to them
+    kClosed,     // host -> every network its beacons go to: room: it is closed (an older build ignores it: gone in 3 s)
 };
 
 constexpr std::size_t kPiece = 1200;                         // a segment's piece (a datagram's safe size)
@@ -211,14 +212,15 @@ struct DirectRoom::Impl {
     }
 
     // ---- Sending ----
-    void send_raw(const Address& to, const std::vector<uint8_t>& data) {
+    Announcing announcing; // (the host's beacons; the network thread's, under `lock`)
+    bool send_raw(const Address& to, const std::vector<uint8_t>& data) { // (false: the system refused it)
         std::lock_guard g(send_lock);
-        if (test_loss() > 0 && std::uniform_real_distribution<double>(0, 1)(loss_random) < test_loss()) return;
+        if (test_loss() > 0 && std::uniform_real_distribution<double>(0, 1)(loss_random) < test_loss()) return true;
         if (const double ms = test_latency_ms(); ms > 0) {
             held.push_back({Clock::now() + std::chrono::microseconds(static_cast<int64_t>(ms * 1000)), to, data});
-            return;
+            return true;
         }
-        socket.send_to(to, data);
+        return socket.send_to(to, data);
     }
     void send_held() {
         std::lock_guard g(send_lock);
@@ -565,7 +567,15 @@ struct DirectRoom::Impl {
                 uint8_t taken = 0;
                 for (uint8_t s = 0; s < seats; ++s) taken = static_cast<uint8_t>(taken + (peer[s].present ? 1 : 0));
                 w.u8(taken), w.u8(started ? 1 : 0), w.u16(socket.port());
-                for (const Address& b : broadcast_addresses(kDirectDiscoveryPort)) send_raw(b, w.out);
+                bool network = false;
+                for (const Address& b : broadcast_addresses(kDirectDiscoveryPort)) {
+                    network = network || !b.loopback();
+                    announcing.sent(b, send_raw(b, w.out) && !UdpSocket::test_no_broadcast());
+                }
+                const bool was = announcing.failing();
+                announcing.round(network);
+                if (announcing.failing() != was)
+                    say(was ? "direct: the room's announcements get out again" : "direct: the room's announcements reach no one on this network");
             }
             if (hosting && now - last_roster > std::chrono::milliseconds(250)) {
                 last_roster = now;
@@ -731,6 +741,11 @@ bool DirectRoom::join(const std::vector<Address>& hosts, const std::string& name
 
 uint16_t DirectRoom::port() const { return impl_->socket.port(); }
 
+uint64_t DirectRoom::session() const {
+    std::lock_guard g(impl_->lock);
+    return impl_->session;
+}
+
 DirectRoom::View DirectRoom::view() const {
     const Impl& m = *impl_;
     std::lock_guard g(m.lock);
@@ -791,6 +806,11 @@ bool DirectRoom::start() {
     m.say("direct: the room has started");
     m.changed.notify_all();
     return true;
+}
+
+bool DirectRoom::unannounced() const {
+    std::lock_guard g(impl_->lock);
+    return impl_->hosting && impl_->announcing.failing();
 }
 
 bool DirectRoom::started() const {
@@ -876,36 +896,57 @@ void DirectRoom::stop() {
 void DirectRoom::leave() {
     Impl& m = *impl_;
     if (!m.socket.is_open()) return;
-    std::lock_guard g(m.lock);
+    std::unique_lock g(m.lock);
     if (m.my_seat == 0xFF) return;
     Writer w = m.head(kBye);
     w.u8(m.my_seat);
     for (uint8_t s = 0; s < m.seats; ++s)
         if (s != m.my_seat && m.peer[s].present)
             for (int i = 0; i < 3; ++i) m.send_peer(s, w);
-    m.my_seat = 0xFF;
+    m.my_seat = 0xFF; // (no beacon from here on)
     m.stopped = true;
     m.changed.notify_all();
+    if (!m.hosting) return;
+    // (the room off the lists at once, not 3 s after its last beacon; said three times, spaced: one may be lost)
+    Writer closed(kClosed);
+    closed.u64(m.session);
+    g.unlock();
+    const auto networks = broadcast_addresses(kDirectDiscoveryPort);
+    for (int i = 0; i < 3; ++i) {
+        if (i) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        for (const Address& b : networks) m.send_raw(b, closed.out);
+    }
 }
 
 bool DirectDiscovery::open() { return socket_.open(kDirectDiscoveryPort, true); }
 
+void DirectDiscovery::closed(uint64_t session) {
+    closed_[session] = Clock::now();
+    std::erase_if(rooms_, [&](const Heard& h) { return h.info.session == session; });
+}
+
 std::vector<DirectRoomInfo> DirectDiscovery::poll() {
     const auto now = Clock::now();
     while (auto d = socket_.receive()) {
-        if (d->data.size() < 3 || d->data[0] != 'S' || d->data[1] != 'D' || d->data[2] != kBeacon) continue;
+        if (d->data.size() < 3 || d->data[0] != 'S' || d->data[1] != 'D') continue;
         Reader r(d->data);
+        if (d->data[2] == kClosed) {
+            if (const uint64_t session = r.u64(); r.ok) closed(session);
+            continue;
+        }
+        if (d->data[2] != kBeacon) continue;
         const uint64_t build = r.u64();
         DirectRoomInfo info;
         info.session = r.u64(), info.name = r.str(), info.seats = r.u8(), info.taken = r.u8(), info.started = r.u8() != 0;
         info.host = d->from;
         info.host.port = r.u16();
-        if (!r.ok || build != build_) continue;
+        if (!r.ok || build != build_ || closed_.contains(info.session)) continue; // (closed: a beacon from before, come after)
         auto it = std::find_if(rooms_.begin(), rooms_.end(), [&](const Heard& h) { return h.info.session == info.session; });
         if (it == rooms_.end()) rooms_.push_back({info, now});
         else *it = {info, now};
     }
     std::erase_if(rooms_, [&](const Heard& h) { return now - h.at > std::chrono::seconds(3); });
+    std::erase_if(closed_, [&](const auto& c) { return now - c.second > std::chrono::seconds(10); });
     std::vector<DirectRoomInfo> out;
     for (const Heard& h : rooms_) out.push_back(h.info);
     return out;
