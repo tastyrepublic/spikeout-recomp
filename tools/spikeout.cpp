@@ -131,6 +131,7 @@
 #include "interp/interp.hpp" // (spikeout-interp, the iPad's: the game run from the ROM set by the interpreter, no JIT)
 #endif
 #include "touch_controls.hpp" // (a touch screen's buttons: the iPad's)
+#include "external_screen.hpp" // (the game on a monitor connected to the iPad)
 #ifdef SPIKEOUT_IOS
 #include "ios_files.hpp" // (the Files app's picker for the ROM set)
 #endif
@@ -3526,6 +3527,18 @@ int main(int argc, char** argv) {
     shared.sound = sound.get();
 
 #ifdef SPIKEOUT_GPU
+    // The game on a monitor connected to the iPad, the iPad's own window its controls (tools/external_screen.hpp): the
+    // window the game is drawn in, and the picture shape there.
+    tools::ExternalScreen external;
+    auto game_window = [&] { return external.window() ? external.window() : window; };
+    auto picture_shape = [&]() -> int& { return external.window() ? settings.external_shape : settings.picture_shape; };
+    if (presenter && menu_ready) // (the iPad's own screen after each picture of the game's, only when it changed)
+        presenter->presented = [&] {
+            if (external.window() && menu.pad_due())
+                presenter->draw_own([&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* own, uint32_t w, uint32_t h) {
+                    menu.render_pad(cmd, own, w, h);
+                });
+        };
     // The 3D on the GPU too (one board; linked test runs draw it in software),
     // drawn at the render scale times the antialiasing.
     std::unique_ptr<gpu::Real3dGpu> real3d_gpu;
@@ -3534,7 +3547,7 @@ int main(int argc, char** argv) {
         int base = settings.render_scale;
         if (base == 0) { // Auto: as large as the window shows it
             int pw = 0, ph = 0;
-            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            SDL_GetWindowSizeInPixels(game_window(), &pw, &ph);
             const double fit = std::min(static_cast<double>(pw) / kWidth, static_cast<double>(ph) / kHeight);
             base = std::clamp(static_cast<int>(std::ceil(fit - 0.05)), 1, tools::kMaxRenderScale);
         }
@@ -3545,10 +3558,10 @@ int main(int argc, char** argv) {
     // from the arcade's up to 21:9). 0 for the arcade's, and without the GPU.
     auto wanted_extend = [&] {
         static constexpr double kShapes[] = {0, 0, 16.0 / 10.0, 16.0 / 9.0, 64.0 / 27.0};
-        double shape = kShapes[std::clamp(settings.picture_shape, 0, 4)];
-        if (settings.picture_shape == 1) {
+        double shape = kShapes[std::clamp(picture_shape(), 0, 4)];
+        if (picture_shape() == 1) {
             int pw = 0, ph = 0;
-            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            SDL_GetWindowSizeInPixels(game_window(), &pw, &ph);
             shape = ph > 0 ? std::min(static_cast<double>(pw) / ph, 64.0 / 27.0) : 0;
         }
         const double extra = (shape * kHeight - kWidth) / 2;
@@ -3565,7 +3578,7 @@ int main(int argc, char** argv) {
         if (e != shared.extend || s != draw_scale) { // (a log of what the player changed, for reports)
             std::size_t board = shared.netplay ? shared.local : 0;
             std::printf("spikeout: picture shape %d, %d pixels each side, render scale %d (board %zu at frame %llu)\n",
-                        settings.picture_shape, e, s, board + 1,
+                        picture_shape(), e, s, board + 1,
                         static_cast<unsigned long long>(shared.screens[board].frame_number));
             std::fflush(stdout);
         }
@@ -4627,15 +4640,28 @@ int main(int argc, char** argv) {
                                    SDL_SetWindowFullscreen(window, settings.fullscreen);
                                    changed();
                                }});
+        if (tools::ExternalScreen::possible())
+            p.items.push_back({"Monitor",
+                               "With a monitor or a TV connected. Game: it's on the monitor by itself, full screen, and the "
+                               "controls and this menu are here. Mirror: the monitor shows the same as this screen.",
+                               [&] { return std::string(settings.external_screen ? "Game" : "Mirror"); },
+                               [&](int) {
+                                   settings.external_screen = !settings.external_screen;
+                                   changed();
+                               }});
+        // (the game on a monitor: the shape there, kept apart from this screen's)
         static constexpr const char* kShapeNames[] = {"Arcade", "The window's", "16:10", "16:9", "21:9"};
-        p.items.push_back({"Picture shape",
+        p.items.push_back({external.window() ? "Picture shape (monitor)" : "Picture shape",
                            "Arcade: the screen as the cabinet's. Wider shapes open the gameplay's 3D out to the "
                            "sides (the same height, as Supermodel's widescreen); the 2D (scores, text) stays in the "
                            "middle, its plain edges carried across. The game decides what's there for its own "
                            "screen, so things can appear late at the far sides.",
-                           [&] { return std::string(kShapeNames[std::clamp(settings.picture_shape, 0, 4)]); },
+                           [&] {
+                               const int shape = std::clamp(picture_shape(), 0, 4);
+                               return std::string(external.window() && shape == 1 ? "The monitor's" : kShapeNames[shape]);
+                           },
                            [&](int d) {
-                               settings.picture_shape = (settings.picture_shape + d + 5) % 5;
+                               picture_shape() = (picture_shape() + d + 5) % 5;
                                changed();
                                set_up_3d();
                                menu.replace(display_page_made()); // (Widescreen HUD shown or not)
@@ -6812,6 +6838,27 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // Tests: SPIKEOUT_TEST_FINGERS=X:Y[,X:Y...] puts fingers down there (the window's, 0-1) from frame 300 and leaves
+        // them there: the touch controls held, as they look and as the game takes them.
+        if (static const char* test_fingers = std::getenv("SPIKEOUT_TEST_FINGERS"); test_fingers && *test_fingers && shown_number[0] >= 300 &&
+            (!std::getenv("SPIKEOUT_TEST_MONITOR") || external.window())) { // (with a monitor: once it's connected)
+            static const auto from = std::chrono::steady_clock::now();
+            static int step = 0;
+            if (step < 2 && std::chrono::steady_clock::now() - from > std::chrono::seconds(1 + step)) {
+                SDL_FingerID id = 100;
+                float x = 0, y = 0;
+                int used = 0;
+                for (const char* at = test_fingers; std::sscanf(at, "%f:%f%n", &x, &y, &used) == 2; at += *at == ',') {
+                    at += used;
+                    SDL_Event f{};
+                    f.type = step ? SDL_EVENT_FINGER_MOTION : SDL_EVENT_FINGER_DOWN;
+                    f.tfinger.windowID = SDL_GetWindowID(window);
+                    f.tfinger.fingerID = id++, f.tfinger.x = step ? x + 0.015f : x, f.tfinger.y = step ? y - 0.03f : y;
+                    SDL_PushEvent(&f);
+                }
+                ++step;
+            }
+        }
         // Tests: SPIKEOUT_TEST_HOST=SEATS offers a private internet game of that many cabinets from frame 300 and starts
         // it alone at once (players join it in progress), its code printed ("spikeout: test room CODE"); SPIKEOUT_TEST_HOST_LAN=1 a LAN
         // game instead; SPIKEOUT_TEST_LEAVE_AT=FRAME leaves it at that frame (single play goes on).
@@ -6861,6 +6908,7 @@ int main(int argc, char** argv) {
             test_key_due = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
         }
         lap("tests");
+        bool display_events = false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
 #ifdef SPIKEOUT_GPU
@@ -6874,6 +6922,14 @@ int main(int argc, char** argv) {
 #endif
             if (e.type == SDL_EVENT_QUIT) running = false;
 #ifdef SPIKEOUT_GPU
+            // (a monitor connected or unplugged: looked at once the events are done. Two windows: SDL says Quit only as the
+            // last one closes)
+            if (e.type == SDL_EVENT_DISPLAY_ADDED || e.type == SDL_EVENT_DISPLAY_REMOVED) display_events = true;
+            if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && external.window() && e.window.windowID == SDL_GetWindowID(window)) {
+                SDL_Event quit{};
+                quit.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&quit);
+            }
             // (a touch screen's controls: their fingers theirs while the menu is closed; the menu takes touches as clicks)
             if (menu_ready && !menu.is_open()) {
                 // (arranging them: every touch and click theirs, Escape (or a pad's Back) is Done)
@@ -6887,7 +6943,7 @@ int main(int argc, char** argv) {
                     if (touch.handle(e, false)) continue;
                 }
                 const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
-                if ((set || kTouchDevice) && touch.handle(e, !set)) continue;
+                if ((set || kTouchDevice || external.window()) && touch.handle(e, !set)) continue;
             }
             // (sent away: the system takes the fingers, nothing stays held)
             if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) touch.release_all();
@@ -7112,7 +7168,7 @@ int main(int argc, char** argv) {
             }
 #ifdef SPIKEOUT_GPU
             // Auto render scale and the window's picture shape: the window's size decides them.
-            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && (settings.render_scale == 0 || settings.picture_shape == 1))
+            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && (settings.render_scale == 0 || picture_shape() == 1))
                 set_up_3d();
 #endif
             // The window's size and place as the player leaves them, for the next start (kept in settings.ini at the
@@ -7131,6 +7187,37 @@ int main(int argc, char** argv) {
             }
         }
 #ifdef SPIKEOUT_GPU
+        // The game to a monitor connected to the iPad, and back as it's unplugged (or the setting changed): the game
+        // itself goes on, only where it's drawn changes (the 3D made again for the new size and shape).
+        if (on_gpu && menu_ready) {
+            using Change = tools::ExternalScreen::Change;
+            const Change change = external.look(window, settings.external_screen,
+                                                shown_number[shared.netplay ? shared.local : 0], display_events);
+            bool moved = false;
+            if (change == Change::connected) {
+                if (gpu_device->show_on(external.window())) {
+                    int pw = 0, ph = 0;
+                    SDL_GetWindowSizeInPixels(external.window(), &pw, &ph);
+                    std::printf("spikeout: the game on the monitor (%d x %d), the controls here\n", pw, ph);
+                    moved = true;
+                } else {
+                    std::printf("spikeout: the monitor can't be drawn to: %s\n", gpu_device->error().c_str());
+                    external.refuse();
+                }
+            } else if (change == Change::gone) {
+                gpu_device->show_on(nullptr); // (before its window goes)
+                external.close();
+                std::printf("spikeout: the game back on this screen\n");
+                moved = true;
+            }
+            if (moved) {
+                std::fflush(stdout);
+                touch.release_all();
+                menu.set_pad(external.window() != nullptr);
+                set_up_3d();
+                if (menu.is_open() && menu.top_name() == "Display") menu.replace(display_page_made()); // (its picture shape)
+            }
+        }
         lap("tests, keys, events");
         // The menu pauses the game (not a network game: the others play on);
         // closing it keeps the settings.
@@ -7227,7 +7314,7 @@ int main(int argc, char** argv) {
             const bool set = tools::TouchControls::shown(settings.touch_controls, !gamepads.empty());
             const bool editing = touch.editing();
             // (the menu's button stays on a touch device: its only way in; all of them while they're arranged)
-            const bool any = set || kTouchDevice || editing;
+            const bool any = set || kTouchDevice || editing || external.window();
             if (touch.take_pause() && !menu.is_open() && !editing) open_menu();
             if (!any || menu.is_open()) touch.release_all();
             int pw = 0, ph = 0;
@@ -7292,7 +7379,8 @@ int main(int argc, char** argv) {
             if (any && !menu.is_open())
                 for (const auto& d : touch.view(!set && !editing))
                     discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down, d.font});
-            menu.set_touch(discs);
+            if (external.window()) menu.set_pad_controls(discs, !set && !editing); // (a controller: nearly dark)
+            else menu.set_touch(discs);
             // (Done: the arrangement kept, back to the Controls page it came from)
             if (touch.take_done()) {
                 settings.touch_layout = touch.places();
@@ -7640,7 +7728,7 @@ int main(int argc, char** argv) {
             }
             tools::solo::Sample s;
             s.frame = shared.shown_frame.load(), s.shown = shown_in_all, s.pictures = pictures_in_all;
-            if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
+            if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(game_window())))
                 s.hz = static_cast<int>(mode->refresh_rate + 0.5f);
             s.playing = !netgame && !shared.direct && !shared.paused && !shared.fast && !shared.quit && reported == 0;
             s.allowed = settings.send_reports >= 3;
@@ -8354,7 +8442,7 @@ int main(int argc, char** argv) {
                 return v ? std::atof(v) : 0.0;
             }();
             if (forced_hz > 0) smooth.picture_seconds = 1.0 / std::clamp(forced_hz, 30.0, 1000.0);
-            else if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
+            else if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(game_window())))
                 smooth.picture_seconds =
                     1.0 / std::max(mode->refresh_rate > 0 ? static_cast<double>(mode->refresh_rate) : 60.0, 30.0);
             // Half the rate when the pictures can't keep up (Smooth::halved), full again after a while.
@@ -8586,11 +8674,12 @@ int main(int argc, char** argv) {
     sound.reset();
     for (SDL_Gamepad* pad : gamepads) SDL_CloseGamepad(pad);
 #ifdef SPIKEOUT_GPU
-    if (presenter) presenter->overlay = nullptr; // (none without a GPU: SDL's renderer)
+    if (presenter) presenter->overlay = nullptr, presenter->presented = nullptr; // (none without a GPU: SDL's renderer)
     menu.shutdown();
     real3d_gpu.reset(); // before the device, and all before the window
     presenter.reset();
     gpu_device.reset();
+    external.close();
 #endif
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);

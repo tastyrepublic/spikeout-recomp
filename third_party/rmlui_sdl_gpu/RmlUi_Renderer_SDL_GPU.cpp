@@ -188,13 +188,17 @@ void RenderInterface_SDL_GPU::Shutdown()
 	SDL_ReleaseGPUGraphicsPipeline(device, texture_pipeline);
 }
 
-void RenderInterface_SDL_GPU::BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height)
+void RenderInterface_SDL_GPU::BeginFrame(SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* swapchain_texture, uint32_t width, uint32_t height,
+	float view_x, float view_y, float view_scale)
 {
 	this->command_buffer = command_buffer;
 	this->swapchain_texture = swapchain_texture;
 	swapchain_width = width;
 	swapchain_height = height;
-	proj = Matrix4f::ProjectOrtho(0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, -10'000.f, 10'000.f);
+	this->view_x = view_x;
+	this->view_y = view_y;
+	this->view_scale = view_scale;
+	proj = Matrix4f::ProjectOrtho(view_x, view_x + static_cast<float>(width) / view_scale, view_y + static_cast<float>(height) / view_scale, view_y, -10'000.f, 10'000.f);
 	SetTransform(nullptr);
 	EnableScissorRegion(false);
 }
@@ -393,10 +397,26 @@ void RenderInterface_SDL_GPU::EnableScissorRegion(bool enable)
 
 void RenderInterface_SDL_GPU::SetScissorRegionCommand::Update(RenderInterface_SDL_GPU& interface)
 {
-	interface.scissor.x = region.Left();
-	interface.scissor.w = region.Width();
-	interface.scissor.y = region.Top();
-	interface.scissor.h = region.Height();
+	if (interface.view_scale == 1 && interface.view_x == 0 && interface.view_y == 0)
+	{
+		interface.scissor.x = region.Left();
+		interface.scissor.w = region.Width();
+		interface.scissor.y = region.Top();
+		interface.scissor.h = region.Height();
+		return;
+	}
+	// (spikeout-recomp: the page shown scaled or from a corner of it: the part of the region in the target)
+	const auto at = [](float v, float from, float scale, uint32_t size) {
+		return static_cast<int>(SDL_clamp((v - from) * scale, 0.0f, static_cast<float>(size)) + 0.5f);
+	};
+	const int left = at(static_cast<float>(region.Left()), interface.view_x, interface.view_scale, interface.swapchain_width);
+	const int right = at(static_cast<float>(region.Right()), interface.view_x, interface.view_scale, interface.swapchain_width);
+	const int top = at(static_cast<float>(region.Top()), interface.view_y, interface.view_scale, interface.swapchain_height);
+	const int bottom = at(static_cast<float>(region.Bottom()), interface.view_y, interface.view_scale, interface.swapchain_height);
+	interface.scissor.x = left;
+	interface.scissor.y = top;
+	interface.scissor.w = right - left;
+	interface.scissor.h = bottom - top;
 }
 
 void RenderInterface_SDL_GPU::SetScissorRegion(Rectanglei region)

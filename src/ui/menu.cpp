@@ -66,6 +66,14 @@ struct AssetFiles : Rml::FileInterface {
         std::FILE* file = nullptr;
         std::size_t at = 0;
     };
+    static const Asset* pad_picture(const Rml::String& path) { // (the iPad's own screen's: Menu::set_pad)
+        const std::size_t at = path.rfind("pad-");
+        if (at == std::string::npos) return nullptr;
+        const std::string_view name = std::string_view(path).substr(at);
+        return name == "pad-fire.png" ? &assets::pad_fire_png : name == "pad-logo.png" ? &assets::pad_logo_png
+               : name == "pad-button.png" ? &assets::pad_button_png : name == "pad-button-down.png" ? &assets::pad_button_down_png
+               : name == "pad-base.png" ? &assets::pad_base_png : name == "pad-pause.png" ? &assets::pad_pause_png : nullptr;
+    }
     Rml::FileHandle Open(const Rml::String& path) override {
         auto* f = new struct Open;
         if (path.size() >= 9 && path.compare(path.size() - 9, 9, "flags.png") == 0) f->asset = &assets::flags_png;
@@ -73,6 +81,7 @@ struct AssetFiles : Rml::FileInterface {
         else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-disc.png") == 0) f->asset = &assets::touch_disc_png;
         else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-ring.png") == 0) f->asset = &assets::touch_ring_png;
         else if (path.size() >= 20 && path.compare(path.size() - 20, 20, "touch-ring-thick.png") == 0) f->asset = &assets::touch_ring_thick_png;
+        else if (const Asset* a = pad_picture(path)) f->asset = a;
         else if (!(f->file = open_utf8(path))) return delete f, 0;
         return reinterpret_cast<Rml::FileHandle>(f);
     }
@@ -181,6 +190,12 @@ struct Menu::Impl {
     AssetFiles files;
     std::set<std::string> flags = flag_codes();
     float ratio = 1; // (the dp scale, the window's height / 720: set as it's drawn)
+    // An iPad's own screen, the game on a monitor (Menu::set_pad): its page, its height, and the part of the menu's
+    // page it shows (from x, y; pixels to each of the page's). `game_scale`: the same for the monitor.
+    Rml::Context* pad_ctx = nullptr;
+    Rml::ElementDocument* pad = nullptr;
+    int pad_height = 0;
+    float pad_x = 0, pad_y = 0, pad_scale = 1, game_scale = 1;
     // (the seat list's round-trip times: by seat, how many digit places each keeps, and since when it has had fewer)
     struct MsWidth {
         std::size_t places = 0;
@@ -204,6 +219,13 @@ void Menu::shutdown() {
         impl_->fps = nullptr;
         impl_->touch = nullptr;
     }
+    if (impl_->pad_ctx) {
+        Rml::RemoveContext(impl_->pad_ctx->GetName());
+        impl_->pad_ctx = nullptr;
+        impl_->pad = nullptr;
+    }
+    pad_on_ = false;
+    pad_rml_.clear(), pad_state_.clear();
     touch_shown_ = false;
     touch_rml_.clear();
     if (impl_->gfx) {
@@ -441,6 +463,119 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
         else impl_->touch->Hide();
         impl_->touch->PushToBack(); // (under the menu and the corner's)
     }
+}
+
+void Menu::set_pad(bool on) {
+    if (on && !impl_->pad_ctx && impl_->ctx) { // (made when first needed: its pictures only on a device that shows them)
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(impl_->window, &w, &h);
+        impl_->pad_ctx = Rml::CreateContext("pad", Rml::Vector2i(w, h));
+        if (!impl_->pad_ctx) return;
+        impl_->pad = impl_->pad_ctx->LoadDocumentFromMemory(
+            "<rml><head><style>"
+            "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; } "
+            "div, img { display: block; position: absolute; } "
+            "#fire { left: 0; top: 0; width: 100%; height: 100%; decorator: image( pad-fire.png cover center center ); } "
+            "#logo { left: 50%; top: 36%; width: 378dp; height: 378dp; margin-left: -189dp; margin-top: -189dp; } "
+            "#dark { display: none; left: 0; top: 0; width: 100%; height: 100%; background-color: #000000dc; } "
+            "#controls { left: 0; top: 0; width: 100%; height: 100%; } "
+            "body.dim #dark { display: block; } "
+            "body.menu #logo, body.menu #controls { display: none; } "
+            ".d { text-align: center; color: #f1ece8; } "
+            ".t { left: 0; top: 0; width: 100%; font-effect: shadow(0dp 1dp #000000); } "
+            ".down { color: #ffffff; } "
+            ".bar { background-color: #ff8a35; } .down .bar { background-color: #ffffff; } "
+            ".text { color: #ffffffe8; white-space: nowrap; } "
+            ".shade { left: 0; top: 0; width: 100%; height: 100%; background-color: #00000090; } "
+            "</style></head><body><div id=\"fire\"></div><img id=\"logo\" src=\"pad-logo.png\"/><div id=\"dark\"></div>"
+            "<div id=\"controls\"></div></body></rml>");
+        if (!impl_->pad) return;
+        impl_->pad->Show();
+    }
+    pad_on_ = on && impl_->pad;
+    pad_changed_ = true;
+    if (pad_on_) set_touch({}); // (none over the game)
+}
+
+void Menu::set_pad_controls(const std::vector<TouchDisc>& discs, bool dim) {
+    if (!pad_on_) return;
+    if (const std::string state = open_ ? "menu" : dim ? "dim" : ""; state != pad_state_) {
+        pad_state_ = state;
+        impl_->pad->SetClassNames(state);
+        pad_changed_ = true;
+    }
+    auto px = [](float v) { return std::to_string(static_cast<int>(std::lround(v))) + "px"; };
+    auto box = [&](float x, float y, float w, float h) {
+        return "left: " + px(x) + "; top: " + px(y) + "; width: " + px(w) + "; height: " + px(h) + ";";
+    };
+    std::string rml;
+    for (const TouchDisc& d : discs) {
+        if (d.kind == TouchDisc::shade) {
+            rml += "<div class=\"shade\"></div>";
+            continue;
+        }
+        if (d.kind == TouchDisc::text) {
+            const float f = d.font > 0 ? d.font : d.r * 0.3f;
+            rml += "<div class=\"d text\" style=\"" + box(d.x - d.r, d.y - f * 0.7f, 2 * d.r, f * 1.4f) + " line-height: " +
+                   px(f * 1.4f) + "; font-size: " + px(f) + ";\">" + escape(d.label) + "</div>";
+            continue;
+        }
+        const float side = 2 * d.r, half = d.r * 200 / 130; // (the picture: its disc's radius 130 of 400 x 400)
+        const char* picture = d.kind == TouchDisc::pause ? "pad-pause.png" : d.kind == TouchDisc::stick_base ? "pad-base.png"
+                              : d.down ? "pad-button-down.png" : "pad-button.png";
+        rml += std::string("<div class=\"d") + (d.down ? " down" : "") + "\" style=\"" + box(d.x - d.r, d.y - d.r, side, side) +
+               "\"><img src=\"" + picture + "\" style=\"" + box(d.r - half, d.r - half, 2 * half, 2 * half) + "\"/>";
+        if (d.kind == TouchDisc::pause) { // (two bars in the ring)
+            const float bw = d.r * 0.2f, bh = d.r * 0.8f, gap = d.r * 0.18f, top = (side - bh) / 2;
+            rml += "<div class=\"bar\" style=\"" + box(d.r - gap / 2 - bw, top, bw, bh) + "\"></div><div class=\"bar\" style=\"" +
+                   box(d.r + gap / 2, top, bw, bh) + "\"></div>";
+        } else if (!d.label.empty()) {
+            rml += "<div class=\"t\" style=\"height: " + px(side) + "; line-height: " + px(side) + "; font-size: " +
+                   px(d.font > 0 ? d.font : d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
+        }
+        rml += "</div>";
+    }
+    if (rml == pad_rml_) return;
+    pad_rml_ = rml;
+    if (Rml::Element* controls = impl_->pad->GetElementById("controls")) controls->SetInnerRML(rml);
+    pad_changed_ = true;
+}
+
+bool Menu::pad_due() const { return pad_on_ && (pad_changed_ || open_ || SDL_GetTicks() - pad_drawn_at_ >= 1000); }
+
+void Menu::render_pad(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height) {
+    if (!pad_on_ || width == 0 || height == 0) return;
+    pad_changed_ = false;
+    pad_drawn_at_ = SDL_GetTicks();
+    impl_->pad_height = static_cast<int>(height);
+    impl_->pad_ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
+    impl_->pad_ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);
+    impl_->pad_ctx->Update();
+    impl_->gfx->BeginFrame(cmd, swapchain, width, height);
+    impl_->pad_ctx->Render();
+    impl_->gfx->EndFrame();
+    if (!open_) return;
+    // The menu over it: the page as the monitor has it, as tall as this screen, its left side (where the menu is; this
+    // screen is narrower); smaller only where the menu and what stands beside it (its left margin and 900dp) don't fit.
+    const Rml::Vector2i page = impl_->ctx->GetDimensions();
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const float pw = static_cast<float>(page.x), ph = static_cast<float>(page.y);
+    const float needed = std::min(pw, 0.09f * pw + 840.0f * ph / 720.0f);
+    impl_->pad_scale = std::min(h / ph, w / needed);
+    impl_->pad_x = 0;
+    impl_->pad_y = (ph - h / impl_->pad_scale) / 2;
+    impl_->gfx->BeginFrame(cmd, swapchain, width, height, impl_->pad_x, impl_->pad_y, impl_->pad_scale);
+    impl_->ctx->Render();
+    impl_->gfx->EndFrame();
+}
+
+void Menu::to_page(SDL_WindowID window, float& x, float& y) const {
+    SDL_Window* other = pad_on_ && window != SDL_GetWindowID(impl_->window) ? SDL_GetWindowFromID(window) : nullptr;
+    const float d = SDL_GetWindowPixelDensity(other ? other : impl_->window);
+    x *= d, y *= d;
+    if (!pad_on_) return;
+    if (other) x /= impl_->game_scale, y /= impl_->game_scale;
+    else x = impl_->pad_x + x / impl_->pad_scale, y = impl_->pad_y + y / impl_->pad_scale;
 }
 
 void Menu::show_corner() {
@@ -1280,28 +1415,30 @@ bool Menu::handle_event(const SDL_Event& e) {
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        const float d = SDL_GetWindowPixelDensity(impl_->window);
+        float x = e.motion.x, y = e.motion.y;
+        to_page(e.motion.windowID, x, y);
         // A finger dragged on a touch screen (SDL's mouse made from it) scrolls a long page, as a phone's list; once
         // it has moved, lifting it is no tap.
         if (e.motion.which == SDL_TOUCH_MOUSEID && touch_down_) {
-            const float dy = (e.motion.y - touch_y_) * d;
-            touch_y_ = e.motion.y;
-            if (!touch_dragging_ && std::abs(e.motion.y - touch_start_y_) * d > 12.0f * impl_->ratio) touch_dragging_ = true;
+            const float dy = y - touch_y_;
+            touch_y_ = y;
+            if (!touch_dragging_ && std::abs(y - touch_start_y_) > 12.0f * impl_->ratio) touch_dragging_ = true;
             if (touch_dragging_)
                 if (Rml::Element* rows = impl_->doc ? impl_->doc->GetElementById("rows") : nullptr)
                     rows->SetScrollTop(rows->GetScrollTop() - dy);
             return true;
         }
         mouse_moved_ = true;
-        impl_->ctx->ProcessMouseMove(static_cast<int>(e.motion.x * d), static_cast<int>(e.motion.y * d), 0);
+        impl_->ctx->ProcessMouseMove(static_cast<int>(x), static_cast<int>(y), 0);
         return true;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         press_touch_ = e.button.which == SDL_TOUCH_MOUSEID;
         if (e.button.which == SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) {
-            touch_down_ = true, touch_dragging_ = false, touch_y_ = touch_start_y_ = e.button.y;
-            const float d = SDL_GetWindowPixelDensity(impl_->window);
-            impl_->ctx->ProcessMouseMove(static_cast<int>(e.button.x * d), static_cast<int>(e.button.y * d), 0);
+            float x = e.button.x, y = e.button.y;
+            to_page(e.button.windowID, x, y);
+            touch_down_ = true, touch_dragging_ = false, touch_y_ = touch_start_y_ = y;
+            impl_->ctx->ProcessMouseMove(static_cast<int>(x), static_cast<int>(y), 0);
         }
         if (e.button.button == SDL_BUTTON_LEFT) {
             pressed_ = true, pressed_at_ = SDL_GetTicks();
@@ -1332,11 +1469,15 @@ bool Menu::handle_event(const SDL_Event& e) {
 
 void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height) {
     if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_ && !touch_shown_) || !impl_->ctx) return;
-    impl_->ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
-    impl_->ratio = static_cast<float>(height) / 720.0f;
-    impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);
+    // (on two screens (set_pad): laid out for the taller of them, so its text is sharp on both, and shown smaller here)
+    const uint32_t tall = pad_on_ ? std::max(height, static_cast<uint32_t>(impl_->pad_height)) : height;
+    const float scale = impl_->game_scale = tall == height ? 1.0f : static_cast<float>(height) / static_cast<float>(tall);
+    const int wide = tall == height ? static_cast<int>(width) : static_cast<int>(std::lround(static_cast<float>(width) / scale));
+    impl_->ctx->SetDimensions(Rml::Vector2i(wide, static_cast<int>(tall)));
+    impl_->ratio = static_cast<float>(tall) / 720.0f;
+    impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(tall) / 720.0f);
     impl_->ctx->Update();
-    impl_->gfx->BeginFrame(cmd, swapchain, width, height);
+    impl_->gfx->BeginFrame(cmd, swapchain, width, height, 0, 0, scale);
     impl_->ctx->Render();
     impl_->gfx->EndFrame();
 }

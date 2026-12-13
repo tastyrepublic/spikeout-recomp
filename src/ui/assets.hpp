@@ -24,6 +24,10 @@ extern const Asset platforms_png, platforms_rcss;
 // A touch screen's buttons (ui::Menu::set_touch): a white disc and two rings (5% and 10% of the radius), edges
 // smoothed (made once, 256 x 256), tinted as drawn: RmlUi's own round borders have no smoothing
 extern const Asset touch_disc_png, touch_ring_png, touch_ring_thick_png;
+// The iPad's own screen while the game is on a monitor (ui::Menu::set_pad): the owner's "B, fire glow" (2026-12-13),
+// made by assets/ui/pad-art.html: the metal with the glow, the app icon's letters, and the metal buttons (each disc's
+// radius 130 of its picture's 400 x 400, its shadow round it)
+extern const Asset pad_fire_png, pad_logo_png, pad_button_png, pad_button_down_png, pad_base_png, pad_pause_png;
 // The app's icon, 256 x 256 (assets/icon, tools/make-icons.ps1): the window's own (title bar, taskbar, macOS's Dock)
 extern const Asset app_icon_png;
 // The certificate authorities (assets/certs/cacert.pem, Mozilla's, MPL 2.0) curl trusts where the system gives none

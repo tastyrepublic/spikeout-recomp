@@ -65,6 +65,23 @@ std::string documents_folder() {
     return path;
 }
 
+bool monitor_ready() {
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        if (![scene.session.role isEqualToString:UIWindowSceneSessionRoleExternalDisplayNonInteractive]) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive ||
+            scene.activationState == UISceneActivationStateForegroundInactive)
+            return true;
+    }
+    return false;
+}
+
+void keep_keys(SDL_Window* window) {
+    UIWindow* ui = (__bridge UIWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER,
+                                                              nullptr);
+    [ui makeKeyWindow];
+}
+
 void pick_zip(SDL_DialogFileCallback answer, void* user, SDL_Window* window) {
     UIWindow* ui = (__bridge UIWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER,
                                                               nullptr);

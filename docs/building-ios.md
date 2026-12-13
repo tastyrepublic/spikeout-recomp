@@ -25,9 +25,23 @@ TestFlight.
   default on iOS: hidden while a controller is connected), Always and Hidden. The menu's button stays on an iPad
   whatever the setting. A computer's default is Hidden. With the menu open, touches are the menu's (as clicks).
 - **The window:** full screen, landscape only, the home bar hidden until swiped (`SDL_HINT_IOS_HIDE_HOME_INDICATOR`).
-- **An external monitor:** the system mirrors the iPad's screen on it (SDL leaves the monitor's own screen alone). SDL
-  3.4.20 or newer is needed: older ones took the monitor for a new launch, ran the app a second time inside itself and
-  crashed (found on build 18, 2026-12-13).
+- **An external monitor or TV** (`tools/external_screen.hpp`; the owner's choices, 2026-12-13): the game moves to it by
+  itself, full screen in the monitor's own shape and size, and back as it's unplugged; the game goes on meanwhile.
+  - The iPad then shows its own page (`ui::Menu::set_pad`): the touch controls as metal buttons on the owner's
+    "B, fire glow" plate (`assets/ui/pad-*.png`, made by `assets/ui/pad-art.html`), where the player arranged them.
+    With a controller the plate is nearly black and only the menu's button is left.
+  - The menu is on both, tapped on the iPad. The rest (frame rate, seats, notices) is on the monitor.
+  - Menu > Display > Monitor: Game, or Mirror (the system's own mirroring of the iPad's screen, as before). The
+    picture shape on the monitor is kept apart from the iPad's (`external_shape`, the monitor's shape at first).
+  - The start's screens (the ROM set's, loading) stay on the iPad, mirrored, until the game runs.
+  - Two windows, one GPU device: `gpu::Device::show_on` moves the game's drawing, `gpu::Presenter::draw_own` draws the
+    iPad's page after a picture of the game's, only when it changed, never waiting for the iPad's display.
+  - On a computer: `SPIKEOUT_TEST_MONITOR=FRAME[,FRAME...]` opens a second window as the monitor at the first frame,
+    closes it at the next, and so on.
+  - Not known yet: whether iPadOS gives the app the monitor with Stage Manager's extended desktop on. Without it the
+    app stays on the iPad.
+  - SDL 3.4.20 or newer is needed: older ones took the monitor for a new launch, ran the app a second time inside
+    itself and crashed (found on build 18, 2026-12-13).
 - **The internet lobby:** curl built on mbedTLS 3.6 (CMake `SPIKEOUT_CURL_MBEDTLS`, on for iOS: curl 8.15 has no
   Apple TLS left), trusting the app's own list of authorities (`assets/certs/cacert.pem`, Mozilla's as curl
   publishes it at https://curl.se/ca/cacert.pem; iOS gives apps no file of them). Refresh it now and then. Tried on

@@ -57,6 +57,28 @@ bool Device::open(SDL_Window* window, bool fifo) {
     return true;
 }
 
+bool Device::show_on(SDL_Window* other) {
+    if (!device_ || !window_) return false;
+    if (other == other_) return true;
+    if (other) {
+        if (!SDL_ClaimWindowForGPUDevice(device_, other)) {
+            error_ = SDL_GetError();
+            return false;
+        }
+        // (the pipelines are made for the first window's format)
+        if (SDL_GetGPUSwapchainTextureFormat(device_, other) != SDL_GetGPUSwapchainTextureFormat(device_, window_)) {
+            error_ = "its picture format differs";
+            SDL_ReleaseWindowFromGPUDevice(device_, other);
+            return false;
+        }
+        if (mailbox_ && SDL_WindowSupportsGPUPresentMode(device_, other, SDL_GPU_PRESENTMODE_MAILBOX))
+            SDL_SetGPUSwapchainParameters(device_, other, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
+    }
+    if (other_) SDL_ReleaseWindowFromGPUDevice(device_, other_);
+    other_ = other;
+    return true;
+}
+
 bool Device::open_headless() {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { // SDL's GPU wants it, window or not
         error_ = SDL_GetError();
@@ -70,6 +92,7 @@ bool Device::open_headless() {
 
 Device::~Device() {
     if (device_) {
+        if (other_) SDL_ReleaseWindowFromGPUDevice(device_, other_);
         if (window_) SDL_ReleaseWindowFromGPUDevice(device_, window_);
         SDL_DestroyGPUDevice(device_);
     }
@@ -305,14 +328,35 @@ void Presenter::draw(SDL_GPUCommandBuffer* cmd, SDL_GPUGraphicsPipeline* pipelin
                      int extend) {
     SDL_GPUTexture* swapchain = target_;
     Uint32 sw = target_width_, sh = target_height_;
-    if (!target_ && (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, device_->window(), &swapchain, &sw, &sh) || !swapchain)) {
+    if (!target_ && (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, device_->output(), &swapchain, &sw, &sh) || !swapchain)) {
         SDL_SubmitGPUCommandBuffer(cmd); // minimized: nothing to draw to
+        if (presented) presented();
         return;
     }
     pass_into(cmd, pipeline, inputs, width, height, smooth_input, extend, swapchain, sw, sh);
     if (overlay) overlay(cmd, swapchain, sw, sh);
-    if (capture_width_ > 0) return capture(cmd, pipeline, inputs, width, height, smooth_input, extend); // (it submits)
+    if (capture_width_ > 0) capture(cmd, pipeline, inputs, width, height, smooth_input, extend); // (it submits)
+    else SDL_SubmitGPUCommandBuffer(cmd);
+    if (presented) presented();
+}
+
+bool Presenter::draw_own(const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, uint32_t, uint32_t)>& page) {
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_->get());
+    if (!cmd) return false;
+    SDL_GPUTexture* own = nullptr;
+    Uint32 w = 0, h = 0;
+    const bool got = SDL_AcquireGPUSwapchainTexture(cmd, device_->window(), &own, &w, &h) && own;
+    if (got) {
+        SDL_GPUColorTargetInfo colour{};
+        colour.texture = own;
+        colour.clear_color = {0, 0, 0, 1};
+        colour.load_op = SDL_GPU_LOADOP_CLEAR;
+        colour.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &colour, 1, nullptr));
+        page(cmd, own, w, h);
+    }
     SDL_SubmitGPUCommandBuffer(cmd);
+    return got;
 }
 
 void Presenter::pass_into(SDL_GPUCommandBuffer* cmd, SDL_GPUGraphicsPipeline* pipeline, std::initializer_list<SDL_GPUTexture*> inputs,

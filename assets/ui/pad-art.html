@@ -1,0 +1,38 @@
+<!-- The pictures of the iPad's own screen while the game is on a monitor (ui::Menu::set_pad), the owner's "B, fire glow":
+     each is this page at ?part=fire (1366 x 1024), logo (900 x 900), button, button-down, base or pause (400 x 400),
+     taken by a browser with a transparent background (Edge: --headless=new --allow-file-access-from-files
+     --default-background-color=00000000 --window-size=W,H --screenshot=pad-PART.png). -->
+<!DOCTYPE html><meta charset="utf-8"><style>
+html,body{margin:0;overflow:hidden}canvas{display:block}</style><canvas id="c" ></canvas><script>
+const part=new URLSearchParams(location.search).get('part')||'fire',[W,H]=part==='fire'?[1366,1024]:part==='logo'?[900,900]:[400,400],dp=H/720,c=document.getElementById('c');c.width=W;c.height=H;const g=c.getContext('2d');
+let sd=7;const R=()=>(sd=(sd*16807)%2147483647)/2147483647;
+const LG=(x0,y0,x1,y1,s)=>{const q=g.createLinearGradient(x0,y0,x1,y1);s.forEach(([o,k])=>q.addColorStop(o,k));return q};
+const RG=(x,y,r0,r,s)=>{const q=g.createRadialGradient(x,y,r0,x,y,r);s.forEach(([o,k])=>q.addColorStop(o,k));return q};
+function metal(){
+ g.fillStyle=LG(0,0,W*.55,H,[[0,'#8d8f90'],[.22,'#606364'],[.5,'#3d4041'],[.8,'#232526'],[1,'#17181a']]);g.fillRect(0,0,W,H);
+ for(let i=0;i<5200;i++){const y=R()*H,x=R()*W-200,l=80+R()*520;g.globalAlpha=.02+R()*.05;g.fillStyle=R()<.5?'#fff':'#000';g.fillRect(x,y,l,R()<.85?1:2)}g.globalAlpha=1}
+function loz(x,y,a,k){g.save();g.translate(x,y);g.rotate(a);const L=23*k,w=7.5*k;
+ const p=(dx,dy,s)=>{g.beginPath();g.moveTo(-L*s+dx,dy);g.bezierCurveTo(-L*.6*s+dx,-w*1.25*s+dy,L*.6*s+dx,-w*1.25*s+dy,L*s+dx,dy);g.bezierCurveTo(L*.6*s+dx,w*1.25*s+dy,-L*.6*s+dx,w*1.25*s+dy,-L*s+dx,dy);g.closePath()};
+ g.shadowColor='rgba(0,0,0,.75)';g.shadowBlur=5;g.shadowOffsetX=2;g.shadowOffsetY=4;p(0,0,1);g.fillStyle='#1b1d1e';g.fill();g.shadowColor='transparent';
+ const t=1-Math.min(1,(x/W*.45+y/H*.75));const lo=Math.round(48+70*t),hi=Math.round(88+135*t);
+ g.fillStyle=LG(0,-w,0,w,[[0,`rgb(${hi},${hi},${hi+2})`],[.5,`rgb(${lo+14},${lo+15},${lo+16})`],[1,`rgb(${lo*.55|0},${lo*.56|0},${lo*.58|0})`]]);p(0,-.6,.9);g.fill();g.restore()}
+function tread(al,fade){g.save();g.globalAlpha=al;const s=62;for(let r=-1;r*s*.82<H+s;r++)for(let q=-1;q*s*1.1<W+s;q++){const x=q*s*1.1+(r&1?s*.55:0),y=r*s*.82;if(fade){const d=Math.min(1,Math.hypot((x-W/2)/(W*.62),(y-H*.42)/(H*.62)));g.globalAlpha=al*Math.pow(d,1.6)}loz(x,y,(q+r)&1?-.72:.72,.82)}g.restore()}
+const S='M209 212H505V412L404 362V308H330V432L505 487V690Q340 700 209 825V525L330 580V660L418 620V520L209 455Z M524 212H820V825Q690 700 524 690ZM625 308V590L706 605V308Z';
+const im=new Image();
+function logo(cx,cy,w,al){const k=w/612,t=document.createElement('canvas');t.width=W;t.height=H;const q=t.getContext('2d');q.translate(cx,cy);q.scale(k,k);q.translate(-514.5,-518);q.clip(new Path2D(S),'evenodd');q.drawImage(im,0,0,1024,1024);g.save();g.globalAlpha=al;g.shadowColor='rgba(0,0,0,.85)';g.shadowBlur=26;g.shadowOffsetX=5;g.shadowOffsetY=12;g.drawImage(t,0,0);g.restore()}
+function disc(x,y,r,lab,o={}){g.save();
+ g.shadowColor='rgba(0,0,0,.8)';g.shadowBlur=r*.35;g.shadowOffsetY=r*.12;g.beginPath();g.arc(x,y,r,0,7);g.fillStyle='#111';g.fill();g.shadowColor='transparent';
+ g.fillStyle=LG(x-r,y-r,x+r,y+r,o.hot?[[0,'#ffe9b0'],[.5,'#ff8a35'],[1,'#8f2410']]:[[0,'#e6dcdc'],[.35,'#8f8686'],[.65,'#4a4345'],[1,'#8a7f80']]);g.beginPath();g.arc(x,y,r,0,7);g.fill();
+ const i=r*(o.t||.9);g.beginPath();g.arc(x,y,i,0,7);g.fillStyle=o.down?RG(x,y+i*.35,i*.05,i*1.25,[[0,'#ffd36a'],[.45,'#f9761f'],[1,'#c4200f']]):RG(x-i*.3,y-i*.45,i*.05,i*1.5,[[0,'#4b4e50'],[.5,'#26282a'],[1,'#0f1011']]);g.fill();
+ g.lineWidth=Math.max(1.5,r*.03);g.strokeStyle='rgba(0,0,0,.7)';g.stroke();
+ g.beginPath();g.ellipse(x,y-i*.5,i*.68,i*.34,0,0,7);g.fillStyle=LG(0,y-i*.85,0,y-i*.15,[[0,'rgba(255,255,255,.2)'],[1,'rgba(255,255,255,0)']]);g.fill();
+ if(lab){g.fillStyle=o.down?'#fff':'#f1ece8';g.font=`600 ${o.f||r*.46}px BC`;g.textAlign='center';g.textBaseline='middle';g.shadowColor='rgba(0,0,0,.8)';g.shadowBlur=3;g.shadowOffsetY=1;g.fillText(lab,x,y+r*.03)}g.restore()}
+im.onload=()=>{
+ if(part==='fire'){metal();tread(.55,1);g.fillStyle=LG(0,0,0,H,[[0,'rgba(8,8,9,.35)'],[1,'rgba(8,8,9,.72)']]);g.fillRect(0,0,W,H);g.fillStyle=RG(W/2,H*1.12,40,W*.72,[[0,'rgba(255,120,30,.62)'],[.35,'rgba(214,52,14,.34)'],[1,'rgba(120,10,0,0)']]);g.fillRect(0,0,W,H)}
+ if(part==='logo')logo(450,450,720,1);
+ if(part==='button')disc(200,200,130,'');
+ if(part==='button-down')disc(200,200,130,'',{down:1});
+ if(part==='pause')disc(200,200,130,'',{hot:1,t:.84});
+ if(part==='base'){const r=130,x=200;g.save();g.beginPath();g.arc(x,x,r,0,7);g.shadowColor='rgba(0,0,0,.8)';g.shadowBlur=r*.2;g.fillStyle=LG(x-r,x-r,x+r,x+r,[[0,'#d9cfcf'],[.4,'#7d7475'],[.7,'#413b3d'],[1,'#8a7f80']]);g.fill();g.shadowColor='transparent';g.beginPath();g.arc(x,x,r*.94,0,7);g.fillStyle=RG(x,x,r*.1,r,[[0,'#1a1b1c'],[.7,'#0c0d0e'],[1,'#222426']]);g.fill();g.restore()}
+ document.title='done'};
+im.src='../icon/icon-ios.png';</script>

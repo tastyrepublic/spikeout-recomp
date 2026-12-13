@@ -95,6 +95,10 @@ struct Settings {
     // Picture shape: 0 the arcade's (496 x 384), 1 the window's, 2 16:10, 3 16:9,
     // 4 21:9 (widescreen: the gameplay's 3D wider, the 2D in the middle)
     int picture_shape = 0;
+    // An iPad with a monitor or a TV connected (tools/external_screen.hpp): the game on the monitor and the controls on
+    // the iPad, or the iPad's screen mirrored; the picture shape while it's on the monitor (as picture_shape: its own)
+    bool external_screen = true;
+    int external_shape = 1;
     int antialiasing = 1;  // drawn this many times larger each way and averaged down (1: off)
     bool quads = true;     // quads drawn whole (on by default: the owner's choice, 2026-11-05)
     // Widescreen: the game's HUD (energy, score, credits, the other players, the radar) moved out to the corners of a
@@ -279,6 +283,8 @@ inline Settings load_settings(const std::string& path) {
     get("render_scale", s.render_scale, 0, kMaxRenderScale);
     if (s.render_scale < kMinRenderScale) s.render_scale = scale_default;
     get("picture_shape", s.picture_shape, 0, 4);
+    get_bool("external_screen", s.external_screen);
+    get("external_shape", s.external_shape, 0, 4);
     get("antialiasing", s.antialiasing, 1, 4);
 #ifdef SPIKEOUT_IOS
     s.antialiasing = 1; // (no antialiasing on iOS, the owner, 2026-12-08: too much for a tablet; not in the menu there)
@@ -358,6 +364,8 @@ inline std::string settings_text(const Settings& s) {
     o << "# Spikeout recomp settings (the in-game menu writes this file)\n";
     o << "render_scale = " << s.render_scale << "\n";
     o << "picture_shape = " << s.picture_shape << "\n";
+    o << "external_screen = " << (s.external_screen ? 1 : 0) << "\n";
+    o << "external_shape = " << s.external_shape << "\n";
     o << "antialiasing = " << s.antialiasing << "\n";
     o << "quads = " << (s.quads ? 1 : 0) << "\n";
     o << "hud_corners = " << (s.hud_corners ? 1 : 0) << "\n";

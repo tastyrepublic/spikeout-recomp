@@ -35,6 +35,11 @@ public:
 
     SDL_GPUDevice* get() const { return device_; }
     SDL_Window* window() const { return window_; }
+    // The game shown on another window (an iPad's external monitor: tools/external_screen.hpp) from now on, window()
+    // then drawn by Presenter::draw_own; null: on window() again (the other is then let go: before it's destroyed).
+    // false: the other can't be drawn to (error() says why), nothing changed.
+    bool show_on(SDL_Window* other);
+    SDL_Window* output() const { return other_ ? other_ : window_; }
     const char* driver() const;
     // The graphics card and its driver, as the driver names them, for the log and reports (issue 35: a picture
     // fault seen on one player's PC only, and nothing saying which card): "NAME (API; driver NAME VERSION)".
@@ -51,6 +56,7 @@ public:
 private:
     SDL_GPUDevice* device_ = nullptr;
     SDL_Window* window_ = nullptr;
+    SDL_Window* other_ = nullptr; // (show_on)
     bool video_ = false; // open_headless started SDL's video
     bool mailbox_ = false;
     std::string error_;
@@ -106,6 +112,11 @@ public:
     // Drawn over each picture, in its command buffer, onto the window's
     // texture (width x height pixels): the menu.
     std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, uint32_t, uint32_t)> overlay;
+    // Called after each picture, once it's on its way (the iPad's own screen is drawn then, the game on a monitor).
+    std::function<void()> presented;
+    // Draws the device's own window while the game is on another (Device::show_on): black, then `page` over it. Never
+    // waits for the display: false if its pictures are all still on their way (nothing drawn: to be asked again).
+    bool draw_own(const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, uint32_t, uint32_t)>& page);
 
     // A screenshot (F12): the next picture also drawn, as the window draws it (its looks, its shape) but without
     // the overlay, at width x height, and read back; take_capture gives it (0xAARRGGBB), once.

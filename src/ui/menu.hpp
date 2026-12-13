@@ -184,6 +184,16 @@ public:
     // A touch screen's controls over the game, under the menu (none: hidden).
     void set_touch(const std::vector<TouchDisc>& discs);
 
+    // The game on a monitor (tools/external_screen.hpp), the window given to init an iPad's own screen: that then shows
+    // a page of its own, the touch controls as solid metal buttons on a glowing metal plate, and while the menu is open
+    // the menu, tapped there (the monitor shows it too). Off: one screen, as ever.
+    void set_pad(bool on);
+    bool pad() const { return pad_on_; }
+    // Its controls; `dim`: nobody plays by touch (a controller), the plate nearly black.
+    void set_pad_controls(const std::vector<TouchDisc>& discs, bool dim);
+    bool pad_due() const;    // whether it has changed since it was drawn (else drawn once a second)
+    void render_pad(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height);
+
     bool is_open() const { return open_; }
     bool capturing() const { return static_cast<bool>(capture_); }
     void open(MenuPage root);
@@ -234,6 +244,11 @@ private:
     std::string error_;
     bool open_ = false;
     bool fps_shown_ = false, net_shown_ = false, loading_shown_ = false, banner_shown_ = false, cover_shown_ = false;
+    // (a pointer's place in its window, as the menu's page has it: the page is scaled on the two screens)
+    void to_page(SDL_WindowID window, float& x, float& y) const;
+    bool pad_on_ = false, pad_changed_ = false;
+    std::string pad_rml_, pad_state_;
+    uint64_t pad_drawn_at_ = 0; // (SDL_GetTicks)
     bool touch_shown_ = false;
     std::string touch_rml_; // (what the touch controls show: not set again unchanged)
     float corner_right_ = -1; // (the frame rate's corner moved left of the menu's button: its right in px; -1 as styled)
