@@ -606,6 +606,18 @@ TEST_CASE("scsp: external inputs mix at slot 16/17's levels, silent until set") 
     CHECK(l > 0x3E0 && l < 0x420);
 }
 
+TEST_CASE("scsp: the DSP's delay table (MADRS) is 32 words, not mirrored at 0x7C0") {
+    std::vector<uint8_t> ram(Scsp::kRamSize, 0);
+    Scsp scsp(ram, true);
+    scsp.write16(0x786, 0x33C0);
+    scsp.write16(0x7BE, 0x1234);
+    for (uint32_t a = 0x7C0; a < 0x800; a += 2) scsp.write16(a, 0); // as Spikeout's sound program does after loading it
+    scsp.write8(0x7C6, 0xFF);
+    CHECK_EQ(scsp.read16(0x786), 0x33C0u);
+    CHECK_EQ(scsp.read16(0x7BE), 0x1234u);
+    CHECK_EQ(scsp.read16(0x7C6), 0u);
+}
+
 TEST_CASE("scsp: timer A overflow interrupts at its level until acknowledged") {
     std::vector<uint8_t> ram(Scsp::kRamSize, 0);
     Scsp scsp(ram, true);

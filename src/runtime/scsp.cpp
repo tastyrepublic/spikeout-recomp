@@ -18,7 +18,8 @@
 // idle slots start released, so the first key-on starts them; reading the
 // MIDI status byte doesn't take a byte from the FIFO, and the FIFO's empty
 // and full flags are kept; timers reload with all 8 bits; the LFO noise is
-// a fixed sequence, so runs repeat; no bounds overruns on odd addresses.
+// a fixed sequence, so runs repeat; no bounds overruns on odd addresses;
+// MADRS isn't mirrored at 0x7C0.
 #include "runtime/scsp.hpp"
 #include "runtime/state.hpp"
 
@@ -636,7 +637,8 @@ uint16_t Scsp::read16(uint32_t addr) {
     if (addr < 0x680) return static_cast<uint16_t>(ring_[(addr - 0x600) / 2]);
     if (addr < 0x700) return 0;
     if (addr < 0x780) return static_cast<uint16_t>(dsp_.coef[(addr - 0x700) / 2]);
-    if (addr < 0x800) return dsp_.madrs[((addr - 0x780) / 2) & 0x1F];
+    if (addr < 0x7C0) return dsp_.madrs[(addr - 0x780) / 2];
+    if (addr < 0x800) return 0;
     if (addr < 0xC00) return dsp_.mpro[(addr - 0x800) / 2];
     const auto half = [&](int32_t v) { return static_cast<uint16_t>((addr & 2) ? v & 0xFFFF : v >> 16); };
     if (addr < 0xE00) return half(dsp_.temp[(addr >> 2) & 0x7F]);
@@ -675,8 +677,9 @@ void Scsp::write16(uint32_t addr, uint16_t v) {
         ring_[(addr - 0x600) / 2] = static_cast<int16_t>(v);
     } else if (addr >= 0x700 && addr < 0xC00) {
         if (addr < 0x780) dsp_.coef[(addr - 0x700) / 2] = static_cast<int16_t>(v);
-        else if (addr < 0x800) dsp_.madrs[((addr - 0x780) / 2) & 0x1F] = v; // mirrored twice
-        else dsp_.mpro[(addr - 0x800) / 2] = v, dsp_.steps_made = false;
+        else if (addr < 0x7C0) dsp_.madrs[(addr - 0x780) / 2] = v;
+        // 0x7C0-0x7FF: nothing there (a MADRS mirror made hits sound twice: docs/fidelity.md)
+        else if (addr >= 0x800) dsp_.mpro[(addr - 0x800) / 2] = v, dsp_.steps_made = false;
         if (addr == 0xBF0) dsp_start();
     }
 }

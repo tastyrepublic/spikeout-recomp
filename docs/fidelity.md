@@ -539,6 +539,17 @@ the chip's documented register layout:
   isn't known (MAME: random numbers; here a fixed sequence). Spikeout keys
   no noise slots, and its rate-0 stages already came out at 0, so its sound
   is the same.
+- **Fixed (issue 5, 2026-12-14): hits sounding twice.** The effect DSP's
+  delay table, MADRS, is 32 words at 0x780-0x7BF (the manual's Fig. 4.5,
+  as Supermodel cites it, without a mirror since b1f2c16); we had it
+  mirrored at 0x7C0-0x7FF, as MAME and the older Supermodel do. The sound
+  program loads the table as it starts and clears 0x7C0-0x7FF after it,
+  which wiped one entry on SCSP 1 (0x33C0) and three on SCSP 2 (0x52C0,
+  0x33C0, 0x43DC): an attack's sound came again 370.4 and 380.4 ms later
+  (the table's 0x3FCF and 0x4188 samples, from 0 instead of 0x33C0), not
+  70 and 80 ms. Measured (autocorrelation) in the reporter's video of our
+  build, not in its Supermodel part, and in a bot's fight here: gone with
+  the fix. A state saved before it keeps the wiped table, and the echo.
 - **Unverified:** the DSP's memory access only on odd steps.
 - **Outputs:** the board has two stereo outputs, SCSP 1 at the front (CN8,
   with the music) and SCSP 2 at the rear (CN7), from Supermodel's notes on
