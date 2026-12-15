@@ -115,6 +115,10 @@ public:
             if (editing_)
                 for (std::size_t i = 0; i < kItems; ++i) place_[i] = {x_of(i) / w, y_of(i) / h};
         }
+        // Talk (team voice, held to talk: the owner, 2026-12-15): as Coin and Start, left of Coin wherever Coin is (no
+        // place of its own to arrange); above it where the screen's edge leaves no room on its left
+        talk_ = {small_[0].x - 64 * dp_, small_[0].y, small_[0].r, kSmall, "TALK", false};
+        if (talk_.x - talk_.r < safe.x) talk_.x = small_[0].x, talk_.y = small_[0].y - 64 * dp_;
         // arranging: the bar at the top (the sizes, Reset, Done) and a line saying what to do
         // (the bar centred: from cx - 306 dp to cx + 305 dp, the same margin either side)
         bar_.clear();
@@ -160,6 +164,7 @@ public:
             else if (const int b = button_at(x, y); b >= 0) f.on = b;
             else if (within(small_[0], x, y, 1.4f)) f.on = kOnCoin;
             else if (within(small_[1], x, y, 1.4f)) f.on = kOnStart;
+            else if (talk_shown_ && within(talk_, x, y, 1.4f)) f.on = kOnTalk;
             else if ((x < w_ * 0.5f) == (stick_x_ < w_ * 0.5f)) {
                 // (the stick: its base where the thumb went down, or (fixed) where it's drawn; on the stick's half of
                 // the screen, the left unless the player moved it)
@@ -207,6 +212,16 @@ public:
         return a;
     }
 
+    // Talk held by a finger now (shown: set_talk).
+    bool talking() const {
+        if (editing_ || !talk_shown_) return false;
+        for (const auto& [id, f] : fingers_)
+            if (f.on == kOnTalk) return true;
+        return false;
+    }
+    // Talk shown: in a room with voice chat on.
+    void set_talk(bool shown) { talk_shown_ = shown; }
+
     // The menu's button tapped since the last call.
     bool take_pause() {
         const bool t = pause_tapped_;
@@ -249,6 +264,11 @@ public:
                 Disc d = small_[static_cast<std::size_t>(i)];
                 for (const auto& [id, f] : fingers_)
                     if (f.on == (i == 0 ? kOnCoin : kOnStart)) d.down = true;
+                v.push_back(d);
+            }
+            if (talk_shown_) {
+                Disc d = talk_;
+                d.down = talking();
                 v.push_back(d);
             }
             // the stick where a finger holds it; at rest, faint, in its place
@@ -326,7 +346,7 @@ private:
     // Left to right (the owner, 2026-12-08: Shift, Beat, Charge, Jump)
     static constexpr const char* kButtonLabels[4] = {"SHIFT", "BEAT", "CHARGE", "JUMP"};
     static constexpr Action kButtonActions[4] = {Action::Shift, Action::Beat, Action::Charge, Action::Jump};
-    static constexpr int kOnStick = -1, kOnCoin = -2, kOnStart = -3, kOnPause = -4;
+    static constexpr int kOnStick = -1, kOnCoin = -2, kOnStart = -3, kOnPause = -4, kOnTalk = -5;
     // (the parts arranged: the four buttons, Coin, Start, the stick)
     static constexpr std::size_t kItems = 7;
     static constexpr int kSizeMin = 60, kSizeMax = 160, kSizeStep = 10;
@@ -445,6 +465,8 @@ private:
     std::array<Disc, 4> buttons_{};
     std::array<Disc, 2> small_{};
     Disc pause_{};
+    Disc talk_{};
+    bool talk_shown_ = false;
     std::map<SDL_FingerID, Finger> fingers_;
     bool pause_tapped_ = false;
     // the arrangement

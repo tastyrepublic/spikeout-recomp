@@ -8160,8 +8160,11 @@ int main(int argc, char** argv) {
                         if (pad && SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(settings.hotkey_pads[talk] - 1))) held = true;
             }
             if (!in) voice_toggled = false;
-            voice_chat.update(in, {settings.voice_chat, settings.voice_toggle ? voice_toggled : held, settings.voice_volume,
-                                   settings.echo_cancel});
+            // (the touch screen's Talk: shown in a room with voice on, always held to talk, whatever the keys' mode)
+            touch.set_talk(in && settings.voice_chat);
+            const bool touch_talk = !menu.is_open() && touch.talking();
+            voice_chat.update(in, {settings.voice_chat, (settings.voice_toggle ? voice_toggled : held) || touch_talk,
+                                   settings.voice_volume, settings.echo_cancel});
             // (Sound > Microphone test: its page shown, the meter moved ~20 times a second)
             const bool testing = menu.is_open() && menu.top_name() == "Microphone test";
             if (!testing) mic_hear = false; // (its page left: off)
