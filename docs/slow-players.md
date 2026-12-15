@@ -522,3 +522,29 @@ Not a fixed wait after a join: those frames' slowness was the measure's fault, a
 slow: on again, the next trial twice as far); tools/frame-skip-window-test.ps1 fs5 (a joiner in the owner's room:
 never on), fs6 (slow to draw to frame 1500, then ~16 ms: off at its trial), fs2 (still slow: its trial back on).
 Drawing only: nothing sent, the network game unchanged.
+
+## Rollback switched off with guesses not settled (2026-12-13)
+
+net-cases g38e with 3 players: a slowed player, stepped aside and on its way back, ran with the room (guessing) when its
+cabinet was called off ("not taken after all"). It went out of step for good, and no check said so but the node check.
+Three faults (the third found by -Players 4 g18o the same day):
+- **Rollback was switched off at once** (rollback_from ~0: no guesses, no history while watching) with frames just run
+  on guesses. One of them, 6943, was found wrong a moment later; nothing goes back while rollback is off, and when it
+  came on again (7233) that frame's history was long gone: "guessed wrong, too far back to go". Stepping aside switched
+  it off the same way. Now (tools/rollback_end.hpp, the window and gamerun the same): no new guesses from three frames
+  on, the history kept and gone back in until every guess is settled, then off and watching (a few frames; 600 at most,
+  then off with a fault noted).
+- **The machines' check stopped for good.** A frame's hash waits until the frame is settled; held up longer than the
+  table keeps its inputs, it never can be, and every later hash waited behind it. Such a frame is let go now ("never
+  settled before its inputs were let go: not sent"): the next ones are compared, and a machine out of step is put right
+  from the host's state.
+- **One board: the other cabinets' buttons were guessed with rollback off.** The module's own read of them (one_board::Game::
+  set_up, `held`) asked only whether a switch was going on, not whether rollback was on, as this board's own read does.
+  A player stepped aside and watching right behind the room guessed there (a made cabinet runs a frame ahead), with no
+  history: frame 4495 found wrong at 5055, as rollback came on again. Now waited for there (Settings::guess_allowed);
+  ONEBOARD_HELD_GUESS_OLD=1 guesses as before and says each one.
+Each machine's own business: nothing sent changes, a machine with this plays with one without.
+Tests: tests/test_rollback_end.cpp; net-cases g39 (a far joiner, its cabinet given up once as it runs with the room:
+SPIKEOUT_TEST_GIVE_UP_SEAT=1) and g40 (a far player slowed: steps aside); g41o (slowed
+only long enough to step aside, its other cabinets on side runs: the third fault, the same error at once the old way, with
+12,402 such guesses). ROLLBACK_END_AT_ONCE=1 switches it off at once, as before.

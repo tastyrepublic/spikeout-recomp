@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 
 namespace m3::games {
@@ -61,6 +62,10 @@ std::atomic<bool> idle_skip{std::getenv("SPIKEOUT_NO_IDLE_SKIP") == nullptr}; //
 // loop in a C++ call that never returns (recomp::Context::restart_at). Off with SPIKEOUT_NO_LOOP_RESTART=1 (tests).
 constexpr uint32_t kLoopTop = 0x118AC, kLoopTopCycles = 8;
 const bool loop_restart = std::getenv("SPIKEOUT_NO_LOOP_RESTART") == nullptr;
+// The stage's area starting (0x59C7C), a joining cabinet's and, with it, every linked one's at a linked area change
+// (0x59D78), and the others' side of a join in the middle of an area, where they keep what they send it (0x72684).
+constexpr uint32_t kAreaBegin = 0x59C7C, kAreaJoin = 0x59D78, kJoinSave = 0x72684;
+std::atomic<bool> slot_reset{std::getenv("SPIKEOUT_NO_SLOT_RESET") == nullptr};
 constexpr uint32_t kNameTables = 0xF10F8000, kNameTableSize = 0x2000;
 constexpr uint16_t kBlank = 0x20; // the tile the clear flag fills with
 // The staff credits' set-up fills their names' column (layer 0, 28 x 64
@@ -353,6 +358,7 @@ void hook(recomp::Context& c, uint32_t pc) {
         if (loop_restart && c.restart_allowed()) c.restart_at(pc, kLoopTopCycles);
         return;
     }
+    if (resets_empty_enemies(pc)) return reset_empty_enemies(c, pc);
     if (pc == kDrawHook) draw(c);
     else if (pc == kFillHook) fill(c);
     else if (pc == kCopyHook) copy(c);
@@ -374,6 +380,50 @@ void hook(recomp::Context& c, uint32_t pc) {
         c.skip_loop(5); // (mfspr r4, dec; cmpwi r4, 0; blt: the decrementer only counts on down until an interrupt)
 }
 } // namespace
+
+bool resets_empty_enemies(uint32_t pc) { return pc == kAreaBegin || pc == kAreaJoin || pc == kJoinSave; }
+
+void reset_empty_enemies(recomp::Context& c, uint32_t pc) {
+    constexpr uint32_t kNodes = 0x10065A, kEnemiesWork = 0x104118; // (how many cabinets; the enemies' work, a pointer)
+    constexpr uint32_t kEnemies = 0x1B0000, kSize = 0x4000, kSlots = 16;
+    constexpr uint32_t kCleared = 0x3F00; // (what a character's set-up clears of it: rob_create, 0x1E3D8)
+    constexpr uint32_t kFar = 0x447A0000; // (1000.0: out of every reach)
+    if (!slot_reset.load(std::memory_order_relaxed) || c.read8(kNodes) < 2) return;
+    const uint32_t work = c.read32(kEnemiesWork);
+    if (work == 0 || work >= 0x800000) return; // (not set up yet)
+    const uint32_t active = c.read32(work + 272);
+    uint32_t done = 0; // (a bit a slot)
+    const auto put = [&](uint32_t a, uint32_t v) { // (only what changes: a page not written isn't copied by rollback)
+        if (c.read32(a) != v) c.write32(a, v);
+    };
+    for (uint32_t n = 0; n < kSlots; ++n) {
+        const uint32_t s = kEnemies + kSize * n;
+        if (c.read32(s) != 0 || c.read32(work + 16 + 4 * n) != 0 || c.read32(work + 144 + 4 * n) != 0 || (active & (0x80000000u >> n)))
+            continue; // (an enemy there, or coming or going)
+        done |= 1u << n;
+        for (uint32_t at = 4; at < kCleared; at += 4) {
+            switch (at) {
+            // What the game still reads of an empty one is kept as a set-up makes it: its number, its number among the
+            // characters (+0x72, read as an index: 0 is player 1) and its pointer to its own places.
+            case 0x04: put(s + at, n << 24); break;
+            case 0x70: put(s + at, (n + 4) << 8); break;
+            case 0x1700: put(s + at, s + 0x1704); break;
+            case 0x10: case 0x18: case 0x380: case 0x388: case 0x1720: case 0x1728: put(s + at, kFar); break;
+            default: put(s + at, 0);
+            }
+        }
+        // (past what a set-up clears, and set by it only for players: a new enemy has a dead one's)
+        if (c.read16(s + 0x3F22) != 0) c.write16(s + 0x3F22, 0);
+        if (c.read8(s + 0x3F24) != 0) c.write8(s + 0x3F24, 0);
+    }
+    static const bool log = std::getenv("SPIKEOUT_SLOT_RESET_LOG") != nullptr; // (tests)
+    if (log)
+        std::printf("empty enemy slots reset: node %u of %u, count %u, pc %08x, slots %04x\n", c.read8(0x10065B), c.read8(kNodes),
+                    c.read32(0x1000A8), pc, done);
+}
+
+void set_enemy_slot_reset(bool on) { slot_reset.store(on, std::memory_order_relaxed); }
+bool enemy_slot_reset() { return slot_reset.load(std::memory_order_relaxed); }
 
 void spikeout_hook(recomp::Context& c, uint32_t pc, void*) { hook(c, pc); }
 

@@ -24,6 +24,12 @@
 //   noise, taken off the queue for 10 s; there the pace climbs while no queue shows past the noise, faster the longer it
 //   climbs, and with noise past 10 ms the line's speed is lowered only once the bytes arrive slower than they went
 //   (update, trusted).
+// - a delay that jumped (another route, a busy Wi-Fi) isn't a queue of ours: no pace drains it. The line's speed is taken
+//   from what arrives only where that says something of it (telling): what comes as fast as it went, few buttons or our
+//   own drain's pace, is our sending, not the line. A drain whose queue stands still then has found the new way: taken
+//   as the least delay at once (not after the 10 s), the start again from a careful speed (restart).
+// - a send begun after a rest, this machine's others having grown meanwhile (`others`): the speed known before the rest
+//   isn't all free any more: from it less what they took since (a quarter at least), the start again under half (resume).
 #pragma once
 
 #include <algorithm>
@@ -46,9 +52,14 @@ public:
     static constexpr int32_t kFullSpanUs = 300000;
     static constexpr double kFull = 0.9;
     static constexpr double kNoiseMost = 50; // (ms)
+    static constexpr double kStartShared = 1.2; // (a round's growth in a start beside others: resume)
+    static constexpr double kShare = 0.6; // (of the line's known speed: arriving faster than that, it is the line's)
+    static constexpr double kRestartLeast = 256e3, kRestartMost = 500e3; // (bytes a second: the start again after a delay's jump)
 
     LinePace() = default;
     LinePace(double start, double most) : rate_(start), most_(most) {}
+    // (tests: a delay's jump taken for a full line, as before 2026-12-13)
+    void set_old_jump(bool on) { old_jump_ = on; }
 
     // A datagram to it: our clock written in it, and its size.
     void on_sent(uint32_t stamp, std::size_t bytes) {
@@ -85,10 +96,13 @@ public:
     void on_rtt(int ms) {
         if (ms > 0) rtt_ms_ = ms;
     }
-    // Each turn: `wanted` (more waited to go than the pace let out since the last turn).
-    void update(Clock::time_point now, bool wanted) {
+    // Each turn: `wanted` (more waited to go than the pace let out since the last turn); `others`: what this machine's
+    // other channels with something to send are paced at together (bytes a second; the same uplink carries them).
+    void update(Clock::time_point now, bool wanted, double others = 0) {
         if (phase_at_ == Clock::time_point{}) round_at_ = phase_at_ = now;
+        if (wanted && idle_ && others > others_then_ && !old_jump_) resume(others - others_then_, now);
         wanted_ = wanted_ || wanted;
+        if (wanted) wanted_at_ = now, others_then_ = others;
         const bool fresh = delay_at_ != Clock::time_point{} && now - delay_at_ < std::chrono::milliseconds(250);
         const auto round = std::chrono::milliseconds(std::max(20, rtt_ms_));
         // (the line's own noise taken off: a jittery line delivering in order (Wi-Fi, mobile) holds each datagram behind
@@ -102,6 +116,7 @@ public:
         // samples' spread, or the queue measured while idle): our own pacing spreads them too, and on clean lines a
         // standing queue of 8-10 ms came back; the noise learned from every drain: clean lines' queues hidden, 2026-12-05)
         if (noise_ > 0 && now - noise_at_ > std::chrono::seconds(10)) noise_ = 0;
+        idle_ = wanted_at_ == Clock::time_point{} || now - wanted_at_ > std::max(2 * round, std::chrono::milliseconds(300));
         const double q = fresh ? std::max(0.0, queue_ms_ - noise_) : 0.0;
         // (the newest sample alone: in the start, where the pace grows each round, and past 24 ms anywhere, more than
         // jitter or a Wi-Fi line's bunching give, acted on without the 30 ms's wait)
@@ -117,26 +132,39 @@ public:
             // slow for one, and the start stopped at a quarter of a 2 MB/s line)
             if (round_over) short_rounds_ = measured && arriving_ < 0.8 * sending_ ? short_rounds_ + 1 : 0;
             if (line_ > 0 && (raw >= kQueueStart || short_rounds_ >= 2)) {
-                if (measured) line_ = arriving_;
                 enter(Phase::drain, now);
+                if (measured && telling()) line_ = arriving_;
             } else if (round_over && wanted_round_)
-                rate_ = std::min(most_, rate_ * 1.5);
+                rate_ = std::min(most_, rate_ * (shared_ ? kStartShared : 1.5));
             break;
         case Phase::drain:
+            unsure_ = !old_jump_ && (!measured || !telling());
             if (fresh && q < drain_least_ - 1) drain_least_ = drain_most_ = q, drain_least_at_ = now;
             else if (fresh) drain_most_ = std::max(drain_most_, q);
+            // (a drain's queue neither falling nor growing, and nothing of ours in it: the way itself is longer now)
+            if (fresh) {
+                flat_least_ = std::min(flat_least_, q), flat_most_ = std::max(flat_most_, q);
+                if (flat_most_ - flat_least_ > kQueueHigh) flat_least_ = flat_most_ = q, flat_at_ = now;
+            }
+            if (!old_jump_ && q >= kQueueLow && fresh && now - phase_at_ >= std::max(4 * round, std::chrono::milliseconds(200)) &&
+                (now - flat_at_ >= std::max(2 * round, std::chrono::milliseconds(100)) ||
+                 (now - drain_least_at_ >= std::max(2 * round, std::chrono::milliseconds(100)) && drain_most_ > kNoiseMost &&
+                  drain_most_ - drain_least_ <= kNoiseMost))) {
+                restart(now);
+                break;
+            }
             if (q >= kQueueLow && fresh && now - phase_at_ >= std::max(4 * round, std::chrono::milliseconds(200)) &&
                 now - drain_least_at_ >= std::max(2 * round, std::chrono::milliseconds(100)) && drain_most_ <= kNoiseMost) {
                 noise_ = std::min(kNoiseMost, noise_ + std::max(drain_least_, drain_most_ - kQueueHigh)), noise_at_ = now;
                 enter(Phase::cruise, now);
             } else if (q < kQueueLow)
                 enter(Phase::cruise, now);
-            else if (measured && (q > kQueueHigh || flooded) && trusted()) line_ = std::min(line_, arriving_); // (the queue standing: what arrives is the line)
+            else if (measured && (q > kQueueHigh || flooded) && trusted() && telling()) line_ = std::min(line_, arriving_); // (the queue standing: what arrives is the line)
             break;
         case Phase::cruise:
             if (q > kQueueHigh || flooded) {
-                if (measured && trusted()) line_ = std::min(line_, arriving_);
                 enter(Phase::drain, now);
+                if (measured && trusted() && telling()) line_ = std::min(line_, arriving_);
             } else if (round_over && wanted_round_ && q < (noise_ > 0 ? kQueueHigh : kQueueEmpty)) {
                 // (more to send, no queue for a round: the line may carry more; 3% a round. On a noisy line, no queue past
                 // its noise, and a little more each four rounds running, a quarter at most: its start stopped at the
@@ -151,9 +179,12 @@ public:
             const double gain = phase_ == Phase::drain ? (flooded ? kDrainFlood : q > 2 * kQueueHigh || drain_hard_ ? kDrainHard : kDrain)
                                                        : kCruise;
             rate_ = std::clamp(gain * line_, kLeast, most_);
+            if (phase_ == Phase::drain && unsure_) rate_ = std::min(rate_, restart_rate());
         }
     }
     double rate() const { return rate_; }
+    // (something waited to go within the last two round trips, 300 ms at least)
+    bool busy() const { return !idle_; }
     double line() const { return line_; }
     double queue_ms() const { return queue_ms_; }
     double noise_ms() const { return noise_; }
@@ -183,8 +214,44 @@ private:
         if (us < kFullSpanUs || last.by <= first.by) return false;
         return sent_us <= 0 || static_cast<double>(sent_us) < kFull * us; // (came slower: took longer)
     }
+    // (whether what arrives tells the line's speed: slower than it went, the line is full; faster, a queue coming out at
+    // the line's own speed. As fast as it went: only how little we send. The game's buttons alone, ~30 KB/s, as the delay
+    // rose 70 ms: the line's speed taken as those, the pace at its least for 10 s; the state a one-board machine asked
+    // for at a coin then came 190 frames late and the room stood 8-9 s: net-window-matrix one,every, 2026-12-13.
+    // Nor anything while nothing has waited to go for two round trips: too little sent to fill a line.)
+    bool telling() const {
+        if (old_jump_) return true;
+        if (idle_) return false;
+        return arriving_ > kShare * line_ || arriving_ < kFull * sending_ || arriving_ > 1.15 * sending_;
+    }
+    double restart_rate() const { return std::clamp(std::max(line_, drain_line_) / 4, kRestartLeast, kRestartMost); }
+    void restart(Clock::time_point now) {
+        // (the least delay: what this drain came down to, from the newest samples; the older ones were another way)
+        uint32_t least = recent_.front().second;
+        for (const auto& s : recent_)
+            if (less(s.second, least)) least = s.second;
+        bins_.assign(1, {least, std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count()});
+        queue_ms_ = raw_queue_ms_ = 0, noise_ = 0, short_rounds_ = 0, unsure_ = false;
+        rate_ = restart_rate();
+        enter(Phase::start, now);
+    }
+    // (three players on 1 MB/s: one channel rested at 660 KB/s, the other grew to the whole line meanwhile, then both went:
+    // half as much again as the line takes, the buttons 50-67 ms late: sending-matrix three, 2026-12-14. Only what they
+    // grew by: the line already shared between them, each small backup's send after the first began at a quarter of its
+    // share, the board asked for 1.7 s on its way, net-cases g42o, 2026-12-14. And the start only where most of it went: its
+    // share known, the start's half as much again at once filled the line, the buttons up to 40 ms late, three again)
+    void resume(double grown, Clock::time_point now) {
+        if (phase_ == Phase::start || line_ <= 0) return; // (its line not found yet: as it goes)
+        const double before = line_;
+        line_ = std::max({kLeast, line_ / 4, line_ - grown});
+        rate_ = std::min(most_, line_), short_rounds_ = 0;
+        const bool most_gone = line_ < before / 2;
+        enter(most_gone ? Phase::start : Phase::cruise, now);
+        shared_ = most_gone; // (the others fill the line: each step up is all queue until they give way)
+    }
     void enter(Phase p, Clock::time_point now) {
-        if (p == Phase::drain) climbs_ = 0, drain_least_ = 1e9, drain_most_ = 0, drain_least_at_ = now;
+        unsure_ = shared_ = false;
+        if (p == Phase::drain) drain_line_ = line_, climbs_ = 0, drain_least_ = 1e9, drain_most_ = 0, drain_least_at_ = flat_at_ = now, flat_least_ = 1e9, flat_most_ = 0;
         drain_hard_ = phase_ == Phase::start && p == Phase::drain; // (the start's queue: drained at half)
         phase_ = p, phase_at_ = now;
     }
@@ -218,9 +285,14 @@ private:
     int rtt_ms_ = 100;
     Phase phase_ = Phase::start;
     bool drain_hard_ = false;
+    bool unsure_ = false;   // (this drain's queue may be no queue: what arrives says nothing of the line)
+    bool idle_ = true;      // (nothing has waited to go for two round trips)
+    bool shared_ = false;   // (this start is beside others' sending: resume)
+    bool old_jump_ = false;
+    double others_then_ = 0; // (update's `others` as this channel last had something waiting: what the line was shared with)
 
     int short_rounds_ = 0;
-    Clock::time_point phase_at_{}, round_at_{}, delay_at_{}, arriving_at_{};
+    Clock::time_point phase_at_{}, round_at_{}, delay_at_{}, arriving_at_{}, wanted_at_{};
     bool wanted_ = false, wanted_round_ = false;
     std::deque<std::pair<uint32_t, int64_t>> bins_;
     std::deque<std::pair<Clock::time_point, uint32_t>> recent_;
@@ -236,7 +308,9 @@ private:
     std::deque<Arrival> long_; // (the newest 300 ms's and one more: trusted)
     // (the line's own noise in the queue, ms, and when learned; this drain's least queue and when it was set)
     double noise_ = 0, drain_least_ = 1e9, drain_most_ = 0;
-    Clock::time_point noise_at_{}, drain_least_at_{};
+    double flat_least_ = 1e9, flat_most_ = 0; // (since flat_at_, within kQueueHigh of each other)
+    double drain_line_ = 0; // (the line's speed as this drain began)
+    Clock::time_point noise_at_{}, drain_least_at_{}, flat_at_{};
     int climbs_ = 0;
     double arriving_ = 0, sending_ = 0;
 };

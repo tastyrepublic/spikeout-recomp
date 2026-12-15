@@ -4,6 +4,7 @@
 #pragma once
 
 #include "board_backup.hpp"
+#include "faults.hpp"
 #include "game_history.hpp"
 #include "games/games.hpp"
 #include "games/spikeofe_hooks.hpp"
@@ -13,6 +14,7 @@
 #include "one_board.hpp"
 #include "recording.hpp"
 #include "rollback.hpp"
+#include "rollback_end.hpp"
 #include "room_timing.hpp"
 #include "self_spoken.hpp"
 #include "recomp/context.hpp"
@@ -70,6 +72,14 @@ struct Hashes {
         while (!pending.empty() && pending.begin()->first <= frame && inputs.all_set(pending.begin()->first, boards) &&
                inputs.wrong_from() > pending.begin()->first) {
             send(net, index, pending.begin()->first, pending.begin()->second);
+            pending.erase(pending.begin());
+        }
+        // (a frame whose inputs the table has let go can never be settled: not sent. Kept, it held every later one
+        // back for good: a machine out of step was never found so, its check silent to the end (net-cases g38e,
+        // 2026-12-13))
+        while (!pending.empty() && inputs.let_go(pending.begin()->first, boards)) {
+            std::printf("hash check: board %zu, frame %llu never settled before its inputs were let go: not sent\n", index,
+                        static_cast<unsigned long long>(pending.begin()->first));
             pending.erase(pending.begin());
         }
     }
@@ -158,6 +168,8 @@ inline BackupSent backup_now(NetPlay& net, backup::Maker& backups, std::set<uint
         if (ring) ring->abandon_cut(index); // (one board's state alone: no cut under way)
     }
     sent.taken = true;
+    if (static const bool sizes = std::getenv("BACKUP_SIZES") != nullptr; sizes)
+        std::printf("backup of frame %llu%s:%s\n", static_cast<unsigned long long>(at), must.empty() ? "" : " (asked for)", backups.sizes().c_str());
     std::vector<uint8_t> to_changes, to_whole;
     std::vector<uint8_t> to = net.session().backup_watchers(); // (spectators on one board too)
     // (an open seat: none, and no base kept for it. Counted as sent one, a player who took it and caught up between two
@@ -476,21 +488,34 @@ struct JoinBases {
         const bool first = net.join_bases_unset(), unfinished = net.own_base == NetPlay::OwnBase::waiting;
         if (from && (first || unfinished) && net.join_bases_for(from)) {
             const auto seats = net.session().seats();
-            for (std::size_t s = 0; s < boards && s < seats.size(); ++s)
+            for (std::size_t s = 0; !net.own_base_only && s < boards && s < seats.size(); ++s)
                 if (s != local && seats[s].state == ::net::Session::SeatView::State::playing) keeper.expect_base(s, from);
             net.own_base = frame < from ? NetPlay::OwnBase::waiting : NetPlay::OwnBase::whole;
             if (frame >= from)
                 std::printf("net: our seat's frame %llu heard of at frame %llu: our first backup whole, as before\n",
                             static_cast<unsigned long long>(from), static_cast<unsigned long long>(frame));
+        } else if (from && net.join_bases_for(from) && frame < from) {
+            // (back from stepping aside, our seat's new frame ahead: every other machine makes its copy of our board there,
+            // as at a join, so our next backup is that frame's, sent to none. Only our own: our copies of the others go on.
+            // Our backups start over once a state has been loaded (too far behind to run there), so the first one went whole
+            // to every player: 5-6 MB each, none of it needed; on a 1 MB/s line the board asked for 14 s later still waited
+            // behind it, the room standing 6-9 s, net-cases g37o -Players 4, 2026-12-14)
+            static const bool old = std::getenv("ASIDE_WHOLE_OLD") != nullptr; // (tests: whole, as before)
+            if (!old) net.own_base_only = true, net.own_base = NetPlay::OwnBase::waiting;
         }
         // (our first backup at S, as the others' copies of our board: taken at the end of S if S is final when run, else
         // read out of rollback once it is (S a multiple of kEvery: kept). Not waited for: waiting there for every input
         // of S held the joiner's first frames of play ~220 ms, 2026-11-24's internet tests)
-        const auto own_taken = [&net, &bases, boards, local]() {
+        const auto own_taken = [&net, &backups, &bases, boards, local]() {
             const auto seats = net.session().seats();
+            // (a machine sent backups before that makes no copy now (a spectator): the changes it hasn't had next, or the whole)
+            for (auto s = bases.begin(); s != bases.end();)
+                if (*s < boards && *s < seats.size() && seats[*s].state == ::net::Session::SeatView::State::playing) ++s;
+                else if (backups.changes_possible()) backups.hold(*s), ++s;
+                else s = bases.erase(s);
             for (uint8_t s = 0; s < boards && s < seats.size(); ++s)
                 if (s != local && seats[s].state == ::net::Session::SeatView::State::playing) bases.insert(s);
-            net.own_base = NetPlay::OwnBase::taken;
+            net.own_base = NetPlay::OwnBase::taken, net.own_base_only = false;
         };
         if (frame % kEvery == 0) // (our counts, as each other board's: for a copy read out of rollback)
             c.request_snapshot([&net, local, frame, ring](uint32_t) {
@@ -1605,6 +1630,15 @@ struct SeatPromise {
         }
         const auto room = net.room_frame(me);
         if (!room) return false;
+        // (tests, SPIKEOUT_TEST_GIVE_UP_SEAT=1: our cabinet not to be taken after all, once, asked as we run with the
+        // room, guessing: as a PC that got there and slowed down again)
+        static bool give_up = std::getenv("SPIKEOUT_TEST_GIVE_UP_SEAT") != nullptr;
+        if (give_up && frame + 1 >= room->game && session.postpone_seat(0, frame, 0)) {
+            give_up = false;
+            std::printf("%s: our cabinet given up at frame %llu, the room at %llu (a test)\n", tag, static_cast<unsigned long long>(frame),
+                        static_cast<unsigned long long>(room->game));
+            return false;
+        }
         const auto now = std::chrono::steady_clock::now();
         samples.push_back({now, frame, room->game});
         while (samples.size() > 2 && std::chrono::duration<double>(now - samples[1].at).count() >= kWindow) samples.pop_front();
@@ -1653,6 +1687,31 @@ private:
 // different frames", nothing gone back for (net-cases g22jo, 2026-12-05). The first guess a frame later: that frame's
 // inputs waited for instead, once a catch-up.
 constexpr uint64_t kCatchUpRollbackAhead = 3;
+
+// Rollback ending (RollbackEnd: a player stepping aside, or its cabinet not taken after all), each end of this machine's
+// own board's frame: true once every guess made is settled, rollback to be switched off then (rollback_from ~0) and the
+// watching begun. `rb` null: no rollback, at once. ROLLBACK_END_AT_ONCE=1 (tests): at once, as before 2026-12-13.
+inline bool rollback_ended(RollbackEnd& end, const rollback::Linked* rb, uint64_t frame, const char* tag) {
+    static const bool at_once = std::getenv("ROLLBACK_END_AT_ONCE") != nullptr;
+    if (!end.ending()) return false;
+    if (!rb || at_once) {
+        end.clear();
+        return true;
+    }
+    const uint64_t at = end.at();
+    switch (end.frame_end(frame, [rb](uint64_t f) { return rb->settled(f); })) {
+    case RollbackEnd::Step::done:
+        std::printf("%s: rollback off after frame %llu: every guess to frame %llu settled\n", tag, static_cast<unsigned long long>(frame),
+                    static_cast<unsigned long long>(at));
+        return true;
+    case RollbackEnd::Step::gave_up:
+        std::printf("%s: rollback off after frame %llu: a guess to frame %llu never settled\n", tag, static_cast<unsigned long long>(frame),
+                    static_cast<unsigned long long>(at));
+        faults::note("rollback: switched off with a guess not settled");
+        return true;
+    default: return false;
+    }
+}
 
 inline void rollback_frame_end(rollback::Linked& rb, NetPlay* net, bool tell, std::size_t boards, std::size_t index, uint64_t frame,
                                uint64_t from, recomp::Context& c) {
@@ -1722,6 +1781,7 @@ struct OneBoardSetUp {
     uint64_t guess_ahead = 0; // (rollback's window, in frames)
     // (rollback's guesses from this frame on: none while catching up, no history kept then; the program's own)
     const std::atomic<uint64_t>* rollback_from = nullptr;
+    const RollbackEnd* rollback_end = nullptr; // (and not from its end on)
     InputTable* inputs = nullptr;
     std::function<void(std::size_t seat, uint64_t frame, m3::Bus& bus)> replay_frame{}; // (tests: a backup run on, each frame)
     const char* tag = "spikeout";
@@ -1860,6 +1920,9 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
     // its own, its network board in this one's snapshots; the module's state kept and put back with this board's)
     if (rollback::Linked* rb = u.rollback) {
         s.guess_ahead = u.guess_ahead;
+        s.guess_allowed = [from = u.rollback_from, end = u.rollback_end](uint64_t frame) {
+            return (!from || frame >= from->load()) && (!end || end->may_guess(frame));
+        };
         s.history = rb->depth();
         s.quiet_ahead = rollback::quiet_ahead(s.history);
         InputTable* table = u.inputs;
@@ -1967,8 +2030,8 @@ inline uint64_t set_up_one_board(one_board::Game& game, const OneBoardSetUp& u) 
             // (and not while catching up: no history kept then, so a wrong guess had nothing to go back to: "frame 4960
             // guessed wrong, too far back to go" just after a one-board catch-up, net-cases g22jo, 2026-12-05. Its real one
             // waited for instead, as the inputs are then)
-            net->node_check().set_may_guess([g = &game, from = u.rollback_from](uint64_t frame) {
-                return (!from || frame >= from->load()) && g->may_guess(frame);
+            net->node_check().set_may_guess([g = &game, from = u.rollback_from, end = u.rollback_end](uint64_t frame) {
+                return (!from || frame >= from->load()) && (!end || end->may_guess(frame)) && g->may_guess(frame);
             });
             net->node_check().set_guess_settling([table](uint64_t frame) { table->packet_guessed(frame); },
                                                  [table](uint64_t frame) { table->packet_confirmed(frame); });

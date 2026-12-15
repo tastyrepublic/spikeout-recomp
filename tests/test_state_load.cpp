@@ -77,37 +77,48 @@ TEST_CASE("state load: the EEPROM's bit counts") {
     CHECK(round_trips(eeprom, bytes));
 }
 
-TEST_CASE("state load: the SCSP's envelopes, LFO tables, DSP steps and ring buffer") {
+TEST_CASE("state load: the SCSP's envelopes, DSP steps and ring buffer") {
     std::vector<uint8_t> ram(Scsp::kRamSize, 0);
     Scsp scsp(ram, true);
-    constexpr uint32_t kLast = 31 * 0x20; // the last slot: its fields end nearest the DSP's
-    scsp.write16(kLast + 0x12, 0x0001);   // ALFOS 1 (saw)
-    scsp.write16(kLast + 0x08, 0x001F);   // AR 31
-    scsp.write16(kLast + 0x00, 0x1800);   // KYONEX, KYONB
-    CHECK_EQ(scsp.active_slots(), 1);
     const std::vector<uint8_t> bytes = saved(scsp);
-    // "scsp1", the registers, 32 slots of 105 bytes, the DSP's 1,973, ring_ 128, bufptr_, then 278 more.
-    CHECK_EQ(bytes.size(), std::size_t{6 + 48 + 32 * 105 + 1973 + 128 + 1 + 278});
-    constexpr std::size_t kBufptr = 278 + 1, kLastStep = kBufptr + 128 + 4, kAfterSlots = kLastStep - 4 + 1973;
-    // The last slot's last fields, from its end: LFO rows (plfo table, scale, alfo table, scale) 16, LFO phases and
-    // steps 12, below_dl, hold, dl, rr, d2r, d1r, ar, state, volume.
-    constexpr std::size_t kAlfoScale = kAfterSlots + 4, kAlfoTable = kAfterSlots + 8;
-    constexpr std::size_t kAr = kAfterSlots + 16 + 12 + 2 + 4 * 4 + 4, kVolume = kAr + 1 + 4;
+    // "scsp1 v2", the registers, 32 slots of 52 bytes, the DSP's 2,005, ring_ 128, bufptr_, delay_ and delay_write_ 15,
+    // delay_ptr_, then 279 more.
+    CHECK_EQ(bytes.size(), std::size_t{9 + 48 + 32 * 52 + 2005 + 128 + 1 + 15 + 1 + 279});
+    constexpr std::size_t kDelayPtr = 279 + 1, kBufptr = kDelayPtr + 15 + 1, kAfterDsp = kBufptr + 128;
+    constexpr std::size_t kLastStep = kAfterDsp + 32 + 4, kAfterSlots = kAfterDsp + 2005;
+    // The last slot's last fields, from its end: lfo_time 2, lfo 1, att 2, eg 1.
+    constexpr std::size_t kAtt = kAfterSlots + 5, kEg = kAfterSlots + 6;
 
     CHECK(loads_with(scsp, bytes, kBufptr, uint8_t{63}));
     CHECK(!loads_with(scsp, bytes, kBufptr, uint8_t{64}));
+    CHECK(loads_with(scsp, bytes, kDelayPtr, uint8_t{4}));
+    CHECK(!loads_with(scsp, bytes, kDelayPtr, uint8_t{5}));
     CHECK(loads_with(scsp, bytes, kLastStep, int{128}));
     CHECK(!loads_with(scsp, bytes, kLastStep, int{129}));
     CHECK(!loads_with(scsp, bytes, kLastStep, int{-1}));
-    CHECK(loads_with(scsp, bytes, kVolume, int{0x3FF << 16}));
-    CHECK(!loads_with(scsp, bytes, kVolume, int{0x400 << 16}));
-    CHECK(!loads_with(scsp, bytes, kVolume, int{-1}));
-    CHECK(loads_with(scsp, bytes, kAr, int{0}));
-    CHECK(!loads_with(scsp, bytes, kAr, int{12345}));
-    CHECK(!loads_with(scsp, bytes, kAlfoScale, int32_t{8})); // 8 scales
-    CHECK(!loads_with(scsp, bytes, kAlfoScale, int32_t{-2}));
-    CHECK(!loads_with(scsp, bytes, kAlfoTable, int32_t{-1})); // its slot plays with the LFO on: a table needed
+    CHECK(loads_with(scsp, bytes, kAtt, uint16_t{0}));
+    CHECK(!loads_with(scsp, bytes, kAtt, uint16_t{0x400}));
+    CHECK(!loads_with(scsp, bytes, kEg, uint8_t{4}));
     CHECK(round_trips(scsp, bytes));
+}
+
+TEST_CASE("state load: an SCSP of the layout before (format 6), its envelope's level kept") {
+    std::vector<uint8_t> ram(Scsp::kRamSize, 0);
+    Scsp scsp(ram, true);
+    // "scsp1", the registers, 32 slots of 105 bytes, the DSP's 1,973, ring_ 128, bufptr_, then 278 more.
+    constexpr std::size_t kSlots = 6 + 48, kSlot = 105;
+    std::vector<uint8_t> old(kSlots + 32 * kSlot + 1973 + 128 + 1 + 278, 0);
+    std::memcpy(old.data(), "scsp1", 6);
+    // Slot 0: playing, in decay 2 at half the envelope's range. Its volume is after its registers (32), active (1), base,
+    // cur, nxt and step (16) and back (1); the phase after that.
+    old[kSlots + 32] = 1;
+    const int volume = 0x200 << 16;
+    std::memcpy(old.data() + kSlots + 50, &volume, sizeof volume);
+    old[kSlots + 54] = 2;
+    CHECK(loads(scsp, old));
+    CHECK_EQ(scsp.active_slots(), 1);
+    CHECK_EQ(scsp.read16(0x408) & 0x1F, (0x3FF - 0x200) >> 5);  // slot 0's attenuation
+    CHECK_EQ((scsp.read16(0x408) >> 5) & 3, 2);                 // its phase
 }
 
 TEST_CASE("state load: the music board's place in the MPEG ROM, decoded samples and decoder") {

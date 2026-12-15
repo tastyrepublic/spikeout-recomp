@@ -8,6 +8,7 @@
 #include "board_backup.hpp"
 #include "input_table.hpp"
 #include "node_check.hpp"
+#include "games/spikeofe_hooks.hpp"
 #include "net/lobby.hpp"
 #include "net/session.hpp"
 #include "recomp/frame_timing.hpp"
@@ -50,6 +51,7 @@ inline uint64_t build_id(const m3::RomSet& roms, std::size_t functions, const m3
         mix(bits);
     };
     mix(net::kProtocol), mix(functions);
+    if (!m3::games::enemy_slot_reset()) mix(0x5107u); // (tests: off, every machine's)
     mix(link != nullptr);
     if (link) {
         mix(link->comm_ram_xor), mix(link->host_sees_other_bank), mix(link->cpu_hz), mix(link->irq5_hz);
@@ -756,6 +758,7 @@ public:
     // yet, waited for there (the frame known before it was run), taken, or not to be (known too late: the whole sent).
     enum class OwnBase : uint8_t { none, waiting, taken, whole };
     std::atomic<OwnBase> own_base{OwnBase::none};
+    bool own_base_only = false; // (waiting as a player back from stepping aside: its copies of the others not made anew; its own board's thread)
     // (once: this machine, joined in progress, sets its copies of the others expected: net_frame::JoinBases)
     // (and again whenever our seat's frame changes (SeatPromise: moved later, or the take called off and taken again
     // from another): our copies of the others expected at that frame, not the first one. Set once, a joiner whose take

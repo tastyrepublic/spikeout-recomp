@@ -5132,3 +5132,25 @@ spectator-window and spectator-window-one (the UK Codespace hosting, India playi
 judged the same window alone: every board, 4 slow seconds of 63 (the slowest 48.6 a second, one 174 ms gap); one board,
 5 of 66 (the slowest 55.3, the longest gap 57 ms; the 220 ms pauses every second or two of 2026-12-04 gone). The local
 test's SLOW is the PC running three games, not the spectator.
+
+### A far cabinet arriving: the room standing (2026-12-13/14)
+
+Two causes, two fixes:
+
+- **The sending pace** (docs/sending.md, "A delay that jumps, and a send after a rest"): a delay's jump taken for a full
+  line, and a send after a rest kept at a share the machine's other channels had taken since. The state a one-board
+  machine asked for came 190 frames late, and the room stood 6-9 s in net-window-matrix one,every.
+- **A player back from stepping aside sent its whole board to everyone** (net-cases g42o, new: 4 players, no rollback,
+  the same player back at frame 7104 each time by `SPIKEOUT_TEST_SEAT_FRAME=2:7104:3000`, whose third part takes only a
+  take from frame 3000 on, the seat taken back and not the first take; first seen in g37o -Players 4). A machine's
+  backups start over once a state has been loaded (it was too far behind to run on), so on its return its first backup
+  went whole (5-6 MB) to every player, none of it needed. About 14 s later the board a one-board machine asked for
+  waited behind those on a 1 MB/s line, and the room stood 4.5-9 s (8.9 and 4.5 s without the fix; 9.3 s in an older
+  run). Now, as at a join, every other machine makes its own copy of the returning player's board at its seat's new
+  frame, so that machine's next backup goes to none (`NetPlay::own_base_only`, set in tools/net_frame.hpp; its copies
+  of the others' boards go on). A machine that makes no copy (a spectator) gets the changes or the whole, as before
+  (`own_taken`). `ASIDE_WHOLE_OLD=1` gives the old way. With both fixes g42o's longest gap on any PC was
+  0.25-0.57 s, with 0 hash checks different and 0 faults.
+
+Network effect: no format change and no protocol change. A machine sends less on returning from an aside, and paces
+differently after a rest.

@@ -26,6 +26,9 @@ $cases = [ordered]@{
     'mobile'       = @('--backup-slack', '1.4', '--line', 'all:out=40', '--line', '2:up=500,jitter=10', '--backups', '2:100')
     'rate-drop'    = @('--late', '200,300', '--line', 'all:out=30', '--line', '2:upsteps=2000@0;500@6', '--backups', '2:200')
     'cross'        = @('--line', 'all:out=30', '--line', '2:up=2000,cross=1000', '--backups', '2:200')
+    # (the way 70 ms longer from one moment to the next, few buttons going: taken for a full line, the pace at its least for 10 s,
+    # a window's room stood 6-8 s for a cabinet's state, 2026-12-13. SPIKEOUT_PACE_JUMP_OLD=1: as before)
+    'delay-jump'   = @('--late', '90,110', '--line', 'all:out=40', '--line', '2:outsteps=40@0;110@5', '--board', '2:4400@8')
     'greedy'       = @('--line', 'all:out=30', '--line', '2:up=2000,greedy=50', '--backups', '2:200')
     'burst-loss'   = @('--line', 'all:out=40', '--line', '2:up=2000,burst=0.3@3', '--backups', '2:200')
     'wifi-bunch'   = @('--line', 'all:out=20', '--line', '2:up=2000,bunch=12', '--backups', '2:200')

@@ -272,6 +272,37 @@ Mobile learns its noise (about 2 ms): its backups faster (54%, was 34%), its but
 still within its allowance). Rate-drop's varies from run to run (27-223 at the 99th over this session's runs, nothing learned there, so as
 before the rule): once its most was 308 ms, past its 300 (the queue already in the router when the line falls).
 
+## A delay that jumps, and a send after a rest (2026-12-13/14)
+
+Two faults froze a room while a far cabinet's state was on its way (net-window-matrix one,every: 6-9 s standing; the
+game's net-cases g42o: 4.5-9 s):
+
+- **A delay that jumped** (another route, a busy Wi-Fi: the way 70 ms longer from one moment to the next) read as a
+  queue of ours, with only a few buttons going. Each drain took what arrived for the line's speed, so the pace fell to
+  its least for 10 s, and the state a one-board machine asked for at a coin came 190 frames late. Now what arrives is
+  taken for the line only where it says something of it (`LinePace::telling`): arriving faster than 60% of the known
+  line, or slower or faster than it went. Our own buttons, or our own drain's pace, arriving as they went say nothing.
+  A drain whose queue then stands still has found the new way: its least is taken at once (not after the 10 s), and
+  the start begins again from a careful speed (`restart`: a quarter of the line, 256-500 KB/s).
+- **A send after a rest, the line shared** (`resume`): a channel that rested (nothing waiting for two round trips)
+  kept the line's speed it knew, though this machine's other channels had grown meanwhile. Three players on 1 MB/s:
+  one channel rested at 660 KB/s, the other grew to the whole line, then both went: half as much again as the line,
+  buttons 50-67 ms late (sending-matrix three). Cutting each such send to a quarter was too much: each small backup's
+  send began at a quarter of a fair share, and a board asked for took 1.7 s (g42o). Now `others` is the pace of the
+  machine's other channels that are busy or have something out; at a send after a rest, only if they grew since this
+  channel last had something waiting, the line is cut by what they grew by (to a quarter at least), and the channel
+  goes on in cruise at that share. Only when cut below half does it start again, and that start grows 1.2x a round
+  (`kStartShared`), not 1.5x: the others fill the line, so each step up is all queue until they give way.
+- `SPIKEOUT_PACE_JUMP_OLD=1` gives both old rules (A/B). New matrix case **delay-jump**: the way 40 then 110 ms at 5 s,
+  a 4.4 MB board at 8 s; three unit tests in tests/test_net.cpp ("net pace: ...").
+
+Results (the PC idle; with the sound board update, 2026-12-14): the matrix all passed (delay-jump: buttons 72 ms at
+the 99th, the board 1.58 s; three: 12.5 / 21.9 ms, boards 10.3 and 13.5 s; wifi-bunch 15.6 / 17.6). Before the last
+step (the 1.2x start) three failed 4 of 4 (33-40 ms, limit 33.3); with it 8 of 8. The two flaky cases, 8 runs each:
+wifi-bunch 7 of 8 with the new rule, 6 of 8 with the old; rate-drop 7 of 8 new, 4 of 8 old (both the router queue's
+drain when the line falls, not the new rule). g42o (4 players, with docs/netplay.md's aside fix): the longest gap on
+any PC 0.25-0.38 s in 3 of 3 runs.
+
 ## Order of work
 
 1. The line model and the bench (real time); today's sending measured through the matrix. DONE (above).

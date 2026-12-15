@@ -9,6 +9,7 @@
 #include "runtime/real3d_interp.hpp"
 #include "runtime/real3d_render.hpp"
 #include "runtime/scsp.hpp"
+#include "runtime/state.hpp"
 #include "runtime/soundboard.hpp"
 #include "runtime/tilegen.hpp"
 #include "runtime/widescreen.hpp"
@@ -625,14 +626,67 @@ TEST_CASE("scsp: timer A overflow interrupts at its level until acknowledged") {
     scsp.write16(0x426, 1 << 6);
     scsp.write16(0x41E, 0x40);   // SCIEB: timer A
     scsp.write16(0x418, 0x00FE); // prescale 1, count 0xFE
-    scsp.tick_timers();
+    scsp.tick_timers(); // the first clock loads the count
     CHECK_EQ(scsp.irq_level(), 0);
-    CHECK_EQ(scsp.read16(0x418), 0x00FFu);
-    scsp.tick_timers(); // overflows
+    scsp.tick_timers(); // it comes to 0xFF: 256 - 0xFE clocks after the write
     CHECK_EQ(scsp.irq_level(), 3);
-    scsp.write16(0x418, 0x00FE);
     scsp.write16(0x422, 0x40); // SCIRE
     CHECK_EQ(scsp.irq_level(), 0);
+    for (int i = 0; i < 255; ++i) scsp.tick_timers(); // it wraps and goes on
+    CHECK_EQ(scsp.irq_level(), 0);
+    scsp.tick_timers();
+    CHECK_EQ(scsp.irq_level(), 3);
+}
+
+TEST_CASE("scsp: the attack starts 60 dB down and comes to full exponentially") {
+    std::vector<uint8_t> ram(Scsp::kRamSize, 0);
+    Scsp scsp(ram, true);
+    scsp.write16(0x06, 16);     // LEA
+    scsp.write16(0x08, 0x0010); // AR 16
+    scsp.write16(0x0A, 0x3C00); // KRS 15: no key-rate scaling
+    scsp.write16(0x00, 0x1800 | 1 << 5);
+    const auto level = [&] { return scsp.read16(0x408) & 0x1Fu; }; // slot 0's attenuation, in 3 dB steps
+    CHECK_EQ(level(), 0x280u >> 5);
+    int32_t l = 0, r = 0;
+    int half = 0, full = 0;
+    for (int i = 1; i < 20000 && !full; ++i) {
+        scsp.sample(l, r);
+        if (!half && level() <= 0x140u >> 5) half = i;
+        if (level() == 0) full = i;
+    }
+    CHECK(half > 0);
+    CHECK(full > 3 * half); // (a straight line would take twice as long)
+}
+
+TEST_CASE("scsp: a state saved and loaded goes on the same") {
+    std::vector<uint8_t> ram(Scsp::kRamSize, 0);
+    for (std::size_t i = 0; i < ram.size(); ++i) ram[i] = static_cast<uint8_t>(i * 37 >> 3);
+    Scsp a(ram, true);
+    for (uint32_t s = 0; s < 8; ++s) {
+        a.write16(s * 0x20 + 0x06, 0x300);
+        a.write16(s * 0x20 + 0x08, 0x0850);
+        a.write16(s * 0x20 + 0x0A, 0x000A);
+        a.write16(s * 0x20 + 0x12, 0x62D5); // both LFOs
+        a.write16(s * 0x20 + 0x10, static_cast<uint16_t>(s * 100));
+        a.write16(s * 0x20 + 0x16, 0xE000);
+        a.write16(s * 0x20, 0x0800 | 1 << 5);
+    }
+    a.write16(0, 0x1800 | 1 << 5); // KYONEX: all eight
+    int32_t l = 0, r = 0, l2 = 0, r2 = 0;
+    for (int i = 0; i < 777; ++i) a.sample(l, r), a.tick_timers();
+    m3::State saved;
+    a.state(saved);
+    Scsp b(ram, true);
+    m3::State loaded(saved.data());
+    b.state(loaded);
+    bool same = true, heard = false;
+    for (int i = 0; i < 2000; ++i) {
+        a.sample(l, r), b.sample(l2, r2);
+        same = same && l == l2 && r == r2;
+        heard = heard || l != 0;
+    }
+    CHECK(same);
+    CHECK(heard);
 }
 
 TEST_CASE("scsp: MIDI input interrupts while bytes wait; only the data byte takes one") {

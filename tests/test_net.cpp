@@ -2,6 +2,7 @@
 
 #include "net/digest.hpp"
 #include "net/direct.hpp"
+#include "net/pace.hpp"
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
@@ -9,6 +10,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -58,6 +61,93 @@ struct Seen {
 };
 
 } // namespace
+
+namespace {
+// A line simulated for net::LinePace: the buttons' datagrams all the time, 4.4 MB sent from `at` seconds, the line's speed
+// (KB/s) and one-way delay (ms) changed at 45 s. The seconds the 4.4 MB took to arrive.
+double paced(double speed, double speed_then, double way, double way_then, double at, bool old = false) {
+    using Clock = std::chrono::steady_clock;
+    LinePace pace(256e3, 16e6);
+    pace.set_old_jump(old);
+    const std::size_t size = 4'400'000;
+    const Clock::time_point zero{std::chrono::seconds(1000)};
+    std::multimap<double, std::pair<uint32_t, uint32_t>> back;
+    std::multimap<double, std::size_t> coming;
+    double free_at = 0, last = 0, tokens = 0, start = 0;
+    std::size_t left = 0, got = 0;
+    for (int64_t us = 0; us < 90'000'000; us += 1000) {
+        const double t = static_cast<double>(us) / 1e6;
+        const double rate = (t < 45 ? speed : speed_then) * 1e3, trip = (t < 45 ? way : way_then) / 1e3;
+        const auto send = [&](std::size_t bytes, bool bulk) {
+            free_at = std::max(free_at, t) + static_cast<double>(bytes) / rate;
+            last = std::max(last, free_at + trip);
+            pace.on_sent(static_cast<uint32_t>(us), bytes);
+            back.emplace(last + trip, std::pair{static_cast<uint32_t>(us), static_cast<uint32_t>(static_cast<int64_t>(last * 1e6))});
+            if (bulk) coming.emplace(last, bytes);
+        };
+        if (us % 17'000 == 0) send(560, false);
+        // (one at 10 s, so that the line's speed is known)
+        if (us == 10'000'000 || us == static_cast<int64_t>(at * 1e6)) left = size, got = 0, start = t, coming.clear();
+        tokens = std::min(tokens + pace.rate() / 1e3, std::max(1100.0, pace.rate() * 0.003));
+        bool held = false;
+        while (left && !held)
+            if (tokens < 1100) held = true;
+            else {
+                const std::size_t n = std::min<std::size_t>(left, 1072);
+                tokens -= 1100, left -= n, send(n, true);
+            }
+        for (auto i = coming.begin(); i != coming.end() && i->first <= t; i = coming.erase(i)) got += i->second;
+        if (start > 10 && got >= size) return t - start;
+        for (auto i = back.begin(); i != back.end() && i->first <= t; i = back.erase(i))
+            pace.on_echo(i->second.first, i->second.second, zero + std::chrono::microseconds(us));
+        pace.on_rtt(static_cast<int>(2000 * trip));
+        pace.update(zero + std::chrono::microseconds(us), held);
+    }
+    return 1e9;
+}
+} // namespace
+
+TEST_CASE("net pace: a delay that jumps isn't a full line") {
+    CHECK(paced(20000, 20000, 40, 110, 48, true) > 10); // (as before: at its least for 10 s)
+    CHECK(paced(20000, 20000, 40, 110, 48) < 3);        // (as only the buttons go)
+    CHECK(paced(20000, 20000, 40, 50, 48) < 2);
+    CHECK(paced(4000, 4000, 40, 110, 44.7) < 4);   // (in the middle of a send)
+    CHECK(paced(20000, 20000, 40, 110, 45.1) < 4); // (and one begun just after)
+}
+
+TEST_CASE("net pace: a line as it was, or fallen, sent to as before") {
+    for (const double then : {4000.0, 1000.0})
+        CHECK(paced(4000, then, 40, 40, 48) < 1.02 * paced(4000, then, 40, 40, 48, true));
+    CHECK(paced(1000, 1000, 40, 40, 48) < 1.02 * paced(1000, 1000, 40, 40, 48, true));
+    CHECK(paced(4000, 500, 40, 40, 44.7) < 1.02 * paced(4000, 500, 40, 40, 44.7, true));
+}
+
+TEST_CASE("net pace: a send after a rest, the line shared: from its own share, less only what the others grew by") {
+    using Clock = std::chrono::steady_clock;
+    for (const double grown : {0.0, 150e3, 1e6}) {
+        LinePace pace(256e3, 16e6);
+        const Clock::time_point zero{std::chrono::seconds(1000)};
+        std::multimap<int64_t, std::pair<uint32_t, uint32_t>> back;
+        double free_at = 0, tokens = 0, before = 0;
+        for (int64_t us = 0; us <= 12'000'000; us += 1000) { // (10 s of sending over 400 KB/s beside others at 600, a rest, a send)
+            const bool sending = us < 10'000'000, again = us == 12'000'000;
+            tokens = std::min(tokens + pace.rate() / 1e3, 3300.0);
+            while (sending && tokens >= 1100) {
+                free_at = std::max(free_at, static_cast<double>(us)) + 1100 / 0.4;
+                tokens -= 1100, pace.on_sent(static_cast<uint32_t>(us), 1100);
+                back.emplace(static_cast<int64_t>(free_at) + 40'000, std::pair{static_cast<uint32_t>(us), static_cast<uint32_t>(free_at + 20'000)});
+            }
+            for (auto i = back.begin(); i != back.end() && i->first <= us; i = back.erase(i))
+                pace.on_echo(i->second.first, i->second.second, zero + std::chrono::microseconds(us));
+            pace.on_rtt(40);
+            if (again) before = pace.line();
+            pace.update(zero + std::chrono::microseconds(us), sending || again, sending ? 600e3 : again ? 600e3 + grown : 0);
+        }
+        CHECK(before > 300e3);
+        if (grown == 0.0) CHECK(pace.line() >= before && pace.line() < 1.05 * before); // (no queue for a round: 3% more)
+        else CHECK(pace.line() >= std::max(before / 4, before - grown) && pace.line() < 1.05 * std::max(before / 4, before - grown));
+    }
+}
 
 TEST_CASE("net digests: SHA-1, HMAC-SHA1 and MD5 as their RFCs' examples") {
     auto hex = [](std::span<const uint8_t> d) {

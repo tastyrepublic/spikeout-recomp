@@ -991,9 +991,15 @@ struct Session::Impl {
             if (!p.line_set) { // (the same network: a line many times faster, so from far higher)
                 p.line = LinePace(fast_line(p.address) ? kPaceMax / 2 : kLineStart, kPaceMax), p.line_set = true;
                 c.depth = 0.003, c.changed = now;
+                // (tests: SPIKEOUT_PACE_JUMP_OLD=1, a delay's jump taken for a full line, as before 2026-12-13)
+                static const bool old_jump = std::getenv("SPIKEOUT_PACE_JUMP_OLD") != nullptr;
+                p.line.set_old_jump(old_jump);
             }
             p.line.on_rtt(p.rtt);
-            p.line.update(now, c.held);
+            double others = 0; // (this machine's other channels sending now, or a moment ago (between two sends): the same uplink)
+            for (const Peer& o : peers)
+                if (&o != &p && o.present && o.line_set && (o.line.busy() || !o.rel.out.empty())) others += o.line.rate();
+            p.line.update(now, c.held, others);
             c.held = false, c.rate = p.line.rate();
             static const bool pace_log = std::getenv("SPIKEOUT_PACE_LOG") != nullptr; // (tests: each second's pace)
             if (pace_log && now - c.changed >= std::chrono::milliseconds(std::getenv("SPIKEOUT_PACE_LOG")[0] == '2' ? 200 : 1000) && (p.sent || p.resent || !p.rel.out.empty())) {
@@ -2377,11 +2383,12 @@ struct Session::Impl {
             const uint64_t chosen = asked > ours ? std::min(asked, ours + kTakeAheadMost) : ours;
             uint64_t x = (chosen + kSeatFrameEvery - 1) / kSeatFrameEvery * kSeatFrameEvery;
             // (tests: SPIKEOUT_TEST_SEAT_FRAME=SEAT:F, the authority's: seat SEAT (1-4) taken no sooner than frame F (a multiple
-            // of 32), to take a cabinet at one moment of the game again and again: g10e's seat frame 1344, 2026-11-30)
+            // of 32), to take a cabinet at one moment of the game again and again: g10e's seat frame 1344, 2026-11-30; SEAT:F:G: only
+            // a take from frame G on (a seat taken back, not the player's first take of it))
             if (static const char* v = std::getenv("SPIKEOUT_TEST_SEAT_FRAME"); v) {
                 unsigned seat = 0;
-                unsigned long long f = 0;
-                if (std::sscanf(v, "%u:%llu", &seat, &f) == 2 && seat == from + 1u) x = std::max<uint64_t>(x, f);
+                unsigned long long f = 0, since = 0;
+                if (std::sscanf(v, "%u:%llu:%llu", &seat, &f, &since) >= 2 && seat == from + 1u && ours >= since) x = std::max<uint64_t>(x, f);
             }
             Writer w;
             w.u8(kTaken), w.u8(from), w.u64(x);

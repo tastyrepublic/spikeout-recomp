@@ -155,7 +155,8 @@ private:
 // 4: the network board's tables by the counts (m3::CommBoardOptions::count_matched; format 3's still load: CommBoard::state).
 // 5: the network board's data frames as they stream (m3::CommBoardOptions::cut_through; format 4's still load: CommBoard::state).
 // 6: the Widescreen HUD's marks in the tile sides (format 5's still load: m3::TileSides::state).
-inline constexpr uint64_t kStateFormat = 6;
+// 7: the sound chips as Supermodel's now (format 6's still load: m3::Scsp::old_state).
+inline constexpr uint64_t kStateFormat = 7;
 inline uint64_t code_id() {
     static const uint64_t id = [] {
         uint64_t h = 0xCBF29CE484222325ull;

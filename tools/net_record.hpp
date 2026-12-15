@@ -13,8 +13,11 @@
 // machines' own check took it once that frame was settled (net_frame::Hashes; 0: not known here, a one-board machine's
 // shadow); written a check late so every board's has come. gamerun --net-replay compares its own and names the first
 // frame a board parts from the recording. Version 1 files (no hashes) still read.
+// Version 3 (2026-12-12): version 2, of a game with the enemies' empty slots reset (m3::games::reset_empty_enemies); a
+// version 1 or 2 file's game was played without it, and is run again without it (Reader::slot_reset).
 #pragma once
 
+#include "games/spikeofe_hooks.hpp"
 #include "recording.hpp"
 
 #include <algorithm>
@@ -71,7 +74,7 @@ public:
         if (!out_) return false;
         path_ = path, boards_ = boards, next_ = first;
         out_.write(kMagic, sizeof kMagic);
-        put32(2), put32(static_cast<uint32_t>(boards)), put64(first);
+        put32(m3::games::enemy_slot_reset() ? 3 : 2), put32(static_cast<uint32_t>(boards)), put64(first);
         return static_cast<bool>(out_);
     }
     bool open() const { return out_.is_open(); }
@@ -111,6 +114,7 @@ private:
 struct Reader {
     std::size_t boards = 0;
     uint64_t first = 0;
+    bool slot_reset = false; // (version 3: the game's empty enemy slots reset)
     std::vector<uint8_t> data; // (frame after frame, 4 bytes a board)
     std::map<uint64_t, std::vector<uint64_t>> hashes; // (version 2: frame -> each board's RAM hash, 0 not known)
     // "" if loaded, else why not
@@ -122,14 +126,14 @@ struct Reader {
         auto u32 = [&](std::size_t at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t{all[at + i]} << (8 * i); return v; };
         auto u64 = [&](std::size_t at) { uint64_t v = 0; for (int i = 0; i < 8; ++i) v |= uint64_t{all[at + i]} << (8 * i); return v; };
         const uint32_t version = u32(8);
-        if (version != 1 && version != 2) return path + ": a recording of another version";
-        boards = u32(12), first = u64(16);
+        if (version < 1 || version > 3) return path + ": a recording of another version";
+        boards = u32(12), first = u64(16), slot_reset = version >= 3;
         if (boards == 0 || boards > 4) return path + ": " + std::to_string(boards) + " boards?";
         data.clear(), hashes.clear();
         for (std::size_t at = 24, f = first; at + 4 * boards <= all.size(); ++f) { // (a frame cut short at the end: left out)
             data.insert(data.end(), all.begin() + static_cast<std::ptrdiff_t>(at), all.begin() + static_cast<std::ptrdiff_t>(at + 4 * boards));
             at += 4 * boards;
-            if (version == 2 && f % kHashEvery == 0) {
+            if (version >= 2 && f % kHashEvery == 0) {
                 if (at + 8 * boards > all.size()) break;
                 if (f >= kHashEvery) {
                     std::vector<uint64_t> row(boards);

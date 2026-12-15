@@ -56,28 +56,18 @@ public:
     void state(State& s); // save states (runtime/state.hpp)
 
 private:
-    struct Lfo {
-        uint16_t phase = 0;
-        uint32_t step = 0;
-        const int* table = nullptr;
-        const int* scale = nullptr;
-    };
     enum class EgState : uint8_t { Attack, Decay1, Decay2, Release };
-    struct Eg {
-        int volume = 0;
-        EgState state = EgState::Release;
-        int ar = 0, d1r = 0, d2r = 0, rr = 0, dl = 0;
-        bool hold = false;
-        bool below_dl = false; // put into decay 1 by the loop start (LPSLNK) under DL: never decay 2
-    };
     struct Slot {
         std::array<uint16_t, 16> data{};
         bool active = false;
-        uint32_t base = 0;              // start address in RAM
-        uint32_t cur = 0, nxt = 0, step = 0; // play position and pitch, fixed point
+        uint32_t base = 0;         // start address in RAM
+        uint32_t cur = 0, nxt = 0; // play position, and the next sample's (18.14 fixed point)
         bool back = false;
-        Eg eg;
-        Lfo plfo, alfo;
+        EgState eg = EgState::Release;
+        uint16_t att = 0x3FF; // the envelope: 0 full volume, 0x3FF silent (0.09375 dB each)
+        // One LFO, for pitch and amplitude: it runs whether the slot plays or not.
+        uint8_t lfo = 0;       // its position, 256 steps a cycle
+        uint16_t lfo_time = 1; // samples to the next step
     };
     struct Dsp {
         uint32_t rbp = 0, rbl = 8 * 1024;
@@ -92,6 +82,18 @@ private:
         std::array<int16_t, 16> efreg{};
         bool stopped = true;
         int last_step = 0;
+        // Registers that keep their value from one step, and one sample, to the next.
+        int32_t acc = 0;     // 26 bits
+        int32_t inputs = 0;  // 24 bits
+        int32_t frc_reg = 0; // 13 bits
+        int32_t y_reg = 0;   // 24 bits
+        uint32_t adrs_reg = 0; // 12 bits
+        // The memory access the last step started, done during the next one.
+        int32_t memval = 0;    // the last word read, until an IWT takes it
+        uint32_t rw_addr = 0;  // its word address
+        uint16_t write_val = 0;
+        uint8_t read_pending = 0; // 1: floating point, 2: 16-bit integer (NOFL)
+        bool write_pending = false;
         // (each step's fields, taken out of mpro once it is written, not at every sample: not saved, made again)
         struct Step {
             uint8_t tra, twt, twa, xsel, ysel, ira, iwt, iwa, table, mwt, mrd, ewt, ewa, adrl, frcl, shift, yrl, negb,
@@ -106,16 +108,14 @@ private:
     void update_reg_read(uint32_t reg);
     void start_slot(Slot& slot);
     void stop_slot(Slot& slot, bool keyoff);
-    void compute_eg(Slot& slot);
-    void compute_lfo(Slot& slot);
-    int eg_update(Slot& slot);
-    int32_t update_slot(Slot& slot, int16_t* ring_out);
+    void run_eg(Slot& slot) const;
+    int32_t update_slot(Slot& slot, int pitch, int tremolo, uint16_t noise, int16_t& stack_out);
     uint8_t decode_sci(int irq) const;
     void dsp_step();
     void dsp_start();
     uint16_t ram_word(uint32_t word) const;
     void set_ram_word(uint32_t word, uint16_t v);
-    void timer_reload(int t);
+    void old_state(State& s);  // a state from before the chip followed Mednafen's: converted
     void check_loaded() const; // after loading a state: throws if it would index outside a table
 
     std::span<uint8_t> ram_;
@@ -124,10 +124,16 @@ private:
     std::array<Slot, 32> slots_{};
     std::array<int16_t, 64> ring_{};
     uint8_t bufptr_ = 0;
-    uint32_t noise_ = 1; // noise source state (SSCTL 1)
+    static constexpr int kStackDelay = 5; // a slot's output reaches ring_ this many slots later
+    std::array<int16_t, kStackDelay> delay_{};
+    std::array<bool, kStackDelay> delay_write_{}; // false: STWINH, not written
+    uint8_t delay_ptr_ = 0;
+    uint32_t noise_ = 1;        // the noise generator, 17 bits (SSCTL 1 and the LFOs' noise)
+    uint32_t sample_count_ = 0; // samples made: clocks the envelopes and the timers
     Dsp dsp_;
 
-    std::array<int, 3> timer_{0xFFFF, 0xFFFF, 0xFFFF};
+    std::array<uint8_t, 3> timer_{};                   // timers A-C: their counts
+    std::array<int16_t, 3> timer_load_{-1, -1, -1}; // a TIMx written, loaded at the timer's next clock (-1: none)
 
     uint16_t mcieb_ = 0, mcipd_ = 0;
 

@@ -484,16 +484,30 @@ pipeline: 9.0 ms then, not the cause.)
 through MAME's conversion). Changes made on the evidence of the board or
 the chip's documented register layout:
 
+- **Supermodel's newer SCSP brought over (2026-12-14):** its commit
+  b1f2c16 (2026-10-21), which follows Mednafen's, tested on hardware. The
+  effect DSP: a memory access is done during the step after the one that
+  asks for it, a word read is there 2-3 steps later, its registers keep
+  their values from sample to sample, NOFL is bit 8 of a step's last word
+  (we read bit 15). The voices: envelopes clocked at the chip's own rates
+  (the attack exponential from -60 dB, where ours used tables of times), one
+  LFO a slot for pitch and level, running whether the slot plays or not,
+  the chip's 17-bit noise generator, pitch with 14 bits of fraction, FM
+  heard five slots later. The timers: a written count is loaded at the next
+  clock, the count wraps and goes on (before, it stayed at `0xFF`, pending
+  again until reloaded: MAME's note from Sakura Taisen on a Saturn).
+  Checked against Supermodel's own code run beside ours, its RAM cut to our
+  512 KB: 1,500 random set-ups (9 million samples of both chips) and 205 s
+  of the game's own sound program, every sample, timer and slot monitor
+  the same. In play it is hard to hear: a bot's fight has the same loudness
+  and the same peaks of autocorrelation. It costs about a fifth more time
+  (1.4 ms a frame against 1.2, the least of six runs each on a busy PC).
+  The old code isn't kept behind a switch. Old states load, converted: the
+  sounds playing go on at their level, the LFOs start anew.
 - **Done:** 512 KB of RAM per SCSP (MAME's map of the board; Supermodel
-  has 1 MB). MDL and PLFOS read at their documented widths (Supermodel
-  widens each by a bit as tuning: "a value of 30 is somehow needed for
-  correct FM mix in VF3"); FM depth uses MAME's scale for the real field.
-  Reading the MIDI status byte doesn't take a byte from the FIFO, and the
-  FIFO's empty/full flags read correctly (Supermodel takes a byte on either
-  half and never sets the flags). Timers reload all 8 bits (Supermodel
-  drops bit 0). Idle slots start released, so the first key-on starts them.
-  The LFO noise table is a fixed sequence (Supermodel uses `rand()`), so
-  runs repeat.
+  has 1 MB). Reading the MIDI status byte doesn't take a byte from the
+  FIFO, and its empty/full flags read correctly (Supermodel has both
+  since b1f2c16).
 - **Done: MIDI timing:** each byte reaches the SCSP's FIFO when its stop bit
   has gone out on the main board's serial line, 320 µs apart (`gamerun`
   runs the sound board a frame behind the main board, each byte at the
@@ -527,17 +541,12 @@ the chip's documented register layout:
   the loop start under the decay level stays in decay 1 (Fig. 4.11).
   Spikeout enables only MIDI in (level 3) and timers A (2) and B (1), so
   its sound is unchanged.
-- **Real-hardware evidence through MAME:** acknowledging (SCIRE) a timer
-  that has overflowed and not been reloaded makes it pending again at once
-  (MAME's note, from Sakura Taisen on a Saturn), which is how we and
-  Supermodel have it; the timer stays at `0xFF` until reloaded.
 - **Also fixed from the manual:** a rate of 0 is no change whatever the
   key-rate scale ("when AR = 00H the amount of change is 0"); Supermodel and
   MAME added the scale to it. SSCTL 1 now plays noise and 2 silence through
   the slot's usual envelope and levels (Supermodel played nothing and left
-  the slot's envelope stopped, so it never ended); the noise algorithm
-  isn't known (MAME: random numbers; here a fixed sequence). Spikeout keys
-  no noise slots, and its rate-0 stages already came out at 0, so its sound
+  the slot's envelope stopped, so it never ended). Spikeout keys no noise
+  slots, and its rate-0 stages already came out at 0, so its sound
   is the same.
 - **Fixed (issue 5, 2026-12-14): hits sounding twice.** The effect DSP's
   delay table, MADRS, is 32 words at 0x780-0x7BF (the manual's Fig. 4.5,
@@ -550,7 +559,6 @@ the chip's documented register layout:
   70 and 80 ms. Measured (autocorrelation) in the reporter's video of our
   build, not in its Supermodel part, and in a bot's fight here: gone with
   the fix. A state saved before it keeps the wiped table, and the echo.
-- **Unverified:** the DSP's memory access only on odd steps.
 - **Outputs:** the board has two stereo outputs, SCSP 1 at the front (CN8,
   with the music) and SCSP 2 at the rear (CN7), from Supermodel's notes on
   the cabinet diagrams of other Model 3 games; Spikeout's own wiring isn't
@@ -1022,6 +1030,29 @@ What the firmware's handlers settle (`hardware-notes.md` has the detail):
   that timing. Two others changed nothing (the area state at power-on as
   it came; the table kept from the main board's copy of the parts to the
   frame's end): 4 of 8 either way.
+- **Enemies' empty slots (2026-12-12; `m3::games::reset_empty_enemies`, on
+  by default in linked games; `gamerun --slot-reset off` or
+  `SPIKEOUT_NO_SLOT_RESET=1` for the arcade's behaviour).** A change to the
+  game, not the hardware: a fault of the game's own that real linked
+  cabinets should have too (its code, read; not seen on real ones). An
+  enemy that dies leaves its object (0x1B0000 + 0x4000 * n) as it was but
+  for its first word (0x52150), and a cabinet joining a game is sent the
+  living ones only: its empty slots keep what its own game left there. A
+  player's move with no enemy in reach takes the first slot as its target
+  (0x539E4), and some moves look at the target's state (+0x44): the
+  cabinets choose different moves and the game stops with "Communication
+  error". Issue 53's four-cabinet game, replayed: the error at frame
+  139,830 on every board as reported; that one byte made equal, none.
+  Now, where linked cabinets come level (an area's start 0x59C7C, a
+  joining cabinet's 0x59D78, the others' side of a join within an area
+  0x72684), every empty slot is made the same: cleared as a new enemy's
+  set-up clears it (0x1E3D8), its number (+0x04), its number among the
+  characters (+0x72) and its pointer to its own places (+0x1700) kept, as
+  the game still reads those of an empty one, its places far away, and
+  +0x3F22/+0x3F24 cleared, which a set-up leaves to a new enemy. A single
+  cabinet's game is the same, byte for byte. One board's side runs do it
+  too (some of these are each cabinet's own: `kCharacterOwn`). Recordings
+  made before it replay without it (`net_record.hpp`, version 3).
 - **The link as the hardware does it (2026-11-25;
   `CommBoardOptions::cut_through`, on by default; `gamerun
   --net-cut-through off` for the count-matched link above).** The

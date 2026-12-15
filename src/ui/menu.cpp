@@ -146,6 +146,8 @@ struct MenuListener : Rml::EventListener {
         const int i = std::atoi(e->GetId().c_str() + 1);
         const bool held = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
         if (ev.GetId() == Rml::EventId::Mousemove && !(slider && held)) return; // (only a drag on a slider)
+        // (a row made again under a still pointer, four times a second in a network game: the keys' or the pad's choice kept)
+        if (ev.GetId() == Rml::EventId::Mouseover && !menu->mouse_moved_) return;
         menu->select(i);
         const MenuItem& it = menu->stack_.back().items[static_cast<size_t>(i)];
         if (slider && it.set && it.slider_max > 0) {
@@ -817,6 +819,7 @@ void Menu::replace(MenuPage page) {
         held_page_ = std::move(page), held_depth_ = stack_.size(), held_name_ = stack_.back().name;
         return;
     }
+    held_page_.reset(); // (an older one still held: this is newer)
     stack_.back() = std::move(page);
     const MenuPage& p = stack_.back();
     const int rows = static_cast<int>(p.items.size());
@@ -1136,7 +1139,6 @@ bool Menu::text_event(const SDL_Event& e) {
 bool Menu::code_event(const SDL_Event& e) {
     CodeInput& c = *stack_.back().code;
     const int letters = static_cast<int>(c.alphabet.size());
-    if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) mouse_moved_ = false;
     switch (e.type) {
     case SDL_EVENT_KEY_DOWN: {
         switch (e.key.scancode) {
@@ -1327,6 +1329,7 @@ void Menu::activate() {
 
 bool Menu::handle_event(const SDL_Event& e) {
     if (!open_) return false;
+    if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) mouse_moved_ = false;
     if (capture_) {
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
@@ -1461,6 +1464,7 @@ bool Menu::handle_event(const SDL_Event& e) {
         if (e.button.which == SDL_TOUCH_MOUSEID) impl_->ctx->ProcessMouseMove(-1, -1, 0);
         return true;
     case SDL_EVENT_MOUSE_WHEEL:
+        mouse_moved_ = false;
         if (e.wheel.y != 0) move(e.wheel.y > 0 ? -1 : +1);
         return true;
     default: return false;

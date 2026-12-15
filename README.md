@@ -34,6 +34,17 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 > there on the first start. An unofficial fan project, not made, approved or supported by SEGA, and not affiliated
 > with it.
 
+## Spikers Battle's fighters in Spikeout (in development)
+
+<p align="center">
+  <a href="https://youtu.be/8KqTD6FvvWc"><img src="docs/images/hikaru.webp" alt="Hikaru from Spikers Battle fighting in Spikeout: combos, a charged uppercut, a running lariat and a special throw" width="720"></a>
+  <br><sub><b>Hikaru from Spikers Battle, in Spikeout.</b> <a href="https://youtu.be/8KqTD6FvvWc">▶ Watch the full video on YouTube</a></sub>
+</p>
+
+A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
+**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. Hikaru is playable in
+a test build; there is nothing to download yet, and it will never include any game files.
+
 ## Latest update
 
 **0.2.1** ([download](https://github.com/tastyrepublic/spikeout-recomp/releases/latest)), a small update with fixes:
@@ -63,8 +74,8 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 - **"Communication error" fixed** on every game from your reports that showed it; an **early crash on Windows** fixed;
   many **room freezes and pauses** fixed, found by testing every case with 2, 3 and 4 players.
 
-Also in the works: **the iPad version**, in testing now; you can sign up for its open test
-([below](#ipad-version-in-development)).
+**New: the iPad open test.** Anyone with an iPad can try the game through Apple's TestFlight and help us find which iPads run
+it smoothly: [how to join](#ipad-open-test).
 
 ### Fixed in 0.2.0
 
@@ -167,32 +178,61 @@ and over the internet only players a few milliseconds apart (in the same city) w
 uses Supermodel's simpler model of the network board, which copes with more distance than the board's own program;
 on every game from your reports that showed the Communication error, it never did.
 
-### iPad version (in development)
+### iPad open test
+
+**[Join the iPad test on TestFlight](https://testflight.apple.com/join/gfbyPrP9)** · [Tell us how it ran](https://github.com/tastyrepublic/spikeout-recomp/discussions/50)
 
 <p align="center">
-  <img src="docs/images/ipad-touch.jpg" alt="A fight on an iPad's 4:3 screen with the touch controls: the stick at the bottom left, Shift, Beat, Charge and Jump in a curved row at the bottom right, Coin and Start between them, the menu's button at the top right" width="640">
-  <br><sub>The touch controls (pictured on a PC in the iPad's shape, from the iPad build).</sub>
+  <img src="docs/images/ipad-arrange.webp" alt="Playing with the touch controls, then arranging them: Jump and Charge dragged up the side, the stick moved, the buttons made bigger, Done, and the fight going on with the new layout" width="640">
+  <br><sub><b>Put the touch buttons where you want them:</b> Menu > Controls > Arrange touch buttons. The orange dot shows the finger.</sub>
 </p>
 
-The game is coming to iPad, and is running on test iPads through Apple's TestFlight now:
+**What this test is for:** finding out **which iPads run the game smoothly**, so we can set the oldest iPad it supports and
+the right graphics settings for each. We expect an iPad with an **A12 chip or newer** (2018 or later) to be needed, but
+that's an estimate: only an M2 iPad Pro has been measured so far, at full speed. Older iPads are welcome to try, and "it's
+too slow on mine" is as useful to us as "it runs well".
+
+The app is called **ReSpike** in TestFlight and on your iPad.
+
+**You need** iPadOS 16.4 or later, Apple's free TestFlight app, and your own `spikeofe.zip`, copied to the iPad with the
+Files app. No game files are included, here or in the app.
+
+**What to try:**
+
+1. Say **Yes** when the game asks to send reports. They tell us how fast it ran and on which iPad model, with no names
+   ([what's in them](#network-play-reports-you-choose)).
+2. Turn on **Display > Show FPS**, and leave **Graphics > Smooth motion** off: the number is then the game's own speed. Full
+   speed is about 57.
+3. Play stage 1 for ten minutes or more, with a big fight in it.
+4. If it's slow, set **Graphics > Render scale** to 1x and play the same part again. If it's smooth, try 3x or 4x (it
+   starts at 2x).
+5. If you can, play **online with three others**. Four cabinets at once is the hardest work for an iPad, and what we most
+   need to see on older ones.
+
+**Then [leave a comment](https://github.com/tastyrepublic/spikeout-recomp/discussions/50)** with your iPad's model, the usual
+and the lowest FPS, the highest render scale that stays smooth, whether it got hot or slowed down over time, and anything
+wrong with the touch controls.
+
+<p align="center">
+  <img src="docs/images/ipad-fight.jpg" alt="A boss fight on the iPad's 4:3 screen: the stick held up and left under the left thumb, Beat lit as it's pressed" width="49%">
+  <img src="docs/images/ipad-touch.jpg" alt="The touch controls at rest: the stick at the bottom left, Shift, Beat, Charge and Jump in a curved row at the bottom right, Coin and Start between them, the menu's button at the top right" width="49%">
+  <br><sub>The touch controls in play and at rest. The pictures and the clip are the iPad version's, recorded on a PC in the iPad's shape.</sub>
+</p>
+
+**What's in it:**
 
 - **Touch controls made for it:** a stick under your left thumb (it follows your thumb, or stays fixed in place, as
   you like), the cabinet's four buttons in a gently curved row like the arcade's panel, Coin and Start between them,
-  and the menu behind the button at the top right. A controller or a keyboard works too; the touch buttons hide while
-  one is connected.
-- **The same game:** your own ROM set (copied in with the Files app; no game files are included here either), the
-  same widescreen, picture and sound options.
-- **Online play** through the internet lobby and room codes, in the same rooms as Windows, Linux, Steam Deck and Mac
-  players. Games on your own network (LAN) come once Apple grants the app permission to look for them.
+  and the menu behind the button at the top right. Move and resize them as you like. A controller or a keyboard works
+  too; the touch buttons hide while one is connected.
+- **The same game:** your own ROM set, the same widescreen, picture and sound options.
+- **Online play** with other iPads, through the internet lobby and room codes. Windows, Linux, Steam Deck and Mac
+  players can join the same rooms from the next release on (0.2.1 can't: its network version is older). Games on your
+  own network (LAN) come once Apple grants the app permission to look for them.
 - **How it runs:** iPadOS doesn't let an app translate a program to native code while it runs, so on iPad the game's
   program runs through an interpreter, built to give exactly the results of the PC's translation and checked against
   it.
-- **Still to come:** arranging the buttons where you want them, LAN games, iPhone.
-
-**Join the open test.** When the TestFlight open test starts, its link will be posted in
-[this discussion](https://github.com/tastyrepublic/spikeout-recomp/discussions/50). Click **Subscribe** there to be told (GitHub notifies you when the link is posted);
-saying which iPad you have helps too. No email address needed: TestFlight's public link lets anyone join through the
-TestFlight app. You'll need iPadOS 16.4 or later and your own `spikeofe.zip`.
+- **Still to come:** LAN games, and after the iPad test, Apple TV; later, iPhone.
 
 ### Understanding the whole game
 
@@ -234,7 +274,7 @@ translation is checked against the project's own ahead-of-time build by recordin
 | Windows 10 / 11 (64-bit) | Working |
 | Linux / Steam Deck (x86-64) | Working; built in Valve's Steam Runtime SDK, for Linux from about 2020 on; players run it on Steam Decks (SteamOS), still being tested by them through the automatic reports |
 | macOS 13.3 or later (Apple silicon and Intel) | Working on players' Apple silicon Macs, including network play; still being tested by them through the automatic reports (Intel Macs: please report how they run) |
-| iPad (iPadOS 16.4 or later) | In development: on test iPads through TestFlight, touch controls and online play; an open test is coming (see [iPad version](#ipad-version-in-development)) |
+| iPad (iPadOS 16.4 or later) | Open test on TestFlight, with touch controls and online play; we're finding out which iPads run it smoothly (see [iPad open test](#ipad-open-test)) |
 
 **This is a preview.** Please report anything that looks or plays differently from the arcade: see
 [Reporting a problem](#reporting-a-problem).
@@ -534,8 +574,9 @@ asked about less, it asks once more, because it now covers more.) If you say yes
   or alone. With the logs and the game's recording, we can replay the exact game that went wrong and find the line of
   code responsible, without asking you to make it happen again. A problem's report also holds the last few minutes of
   when each player's buttons arrived over the network, so a freeze can be rebuilt as your PC had it.
-- **How fast the game runs when you play alone**, a line for each minute: its speed, how much work each frame is for your
-  device, whether the device is hot, and the device's model. That's how we learn which iPads and PCs run it smoothly.
+- **How fast the game runs when you play alone** (the iPad test now, other systems in a later version), a line for each
+  minute: its speed, how much work each frame is for your device, whether the device is hot, and the device's model.
+  That's how we learn which iPads run it smoothly.
 - **Your controller's layout, if you set it up yourself** in Controls: its name, its USB IDs and the button you chose
   for each action (nothing about you). That's how a stick the game doesn't know can get the right layout built in,
   for everyone after you.
@@ -568,7 +609,7 @@ Every report helps: most of the network fixes so far came from a game that went 
   part of the downloads)
 - Maybe direct connections by address
 - The menu in Chinese and Japanese
-- iPad: in development, an open TestFlight test coming (see [iPad version](#ipad-version-in-development))
+- iPad: in an open TestFlight test (see [iPad open test](#ipad-open-test)); then Apple TV
 - Later: iPhone, Android, Xbox, Switch (one player)
 
 ## FAQ

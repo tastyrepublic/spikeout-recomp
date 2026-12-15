@@ -177,6 +177,17 @@ public:
                 return false;
         return true;
     }
+    // Whether any of the first `boards` boards' inputs of `frame` have been let go (forget_before; a held frame's never
+    // are): never all_set then, however long waited.
+    bool let_go(uint64_t frame, std::size_t boards) const {
+        std::lock_guard guard(lock_);
+        for (std::size_t i = 0; i < boards && i < boards_.size(); ++i) {
+            const Board& b = boards_[i];
+            const bool held = b.hold_from && frame >= *b.hold_from && (!b.hold_until || frame < *b.hold_until);
+            if (b.known && frame < b.first && !held) return true;
+        }
+        return false;
+    }
     // Packets guessed too (tools::NodeCheck: a cabinet out of the team spoken for, its packet guessed until its real one
     // comes, docs/slow-players.md step 5): a frame with one guessed and not yet confirmed (right or wrong) isn't settled
     // either, as a frame with a guessed input isn't. Without, a switch (a shadow loaded, pinned) came on a frame

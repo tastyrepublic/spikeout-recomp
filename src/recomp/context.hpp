@@ -214,7 +214,7 @@ public:
     // Game-specific observers (m3::GameSpec::hooks): the generated code calls
     // hook(pc) at the start of each such block, after its tick, before its
     // instructions. They read the guest's state and never change it, so the
-    // game runs the same with or without them.
+    // game runs the same with or without them (but m3::games::reset_empty_enemies, linked cabinets only).
     using Hook = void (*)(Context& c, uint32_t pc, void* user);
     void set_hook(Hook fn, void* user) {
         hook_ = fn;

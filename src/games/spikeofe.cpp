@@ -155,6 +155,8 @@ constexpr std::array kCodeEntries = {
 // parts of its packet they read (docs/slow-players.md, step 5, option 3; gamerun --self-spoken).
 // And the 2D picture queue's wait for a free slot (0x8954, fn_00008948), which the video interrupt's 2D jobs free: a
 // side run of a cabinet's flow (a set-up's own frames: tools::remote::Cabinets::mid_wait) has its vblank come there.
+// And where linked cabinets come level for a player joining or an area starting (0x59C7C, 0x59D78, 0x72684): the enemies'
+// empty slots made the same on every cabinet there (games/spikeofe_hooks.cpp, reset_empty_enemies).
 constexpr std::array kHooks = {0x00009628u, 0x00007E34u, 0x00008230u, 0x0000795Cu, 0x0002C4DCu,
                                0x00033A6Cu, 0x00032578u, 0x0000C670u, 0x0005AB18u, 0x0005A874u,
                                0x0006DA90u, 0x00021C88u, 0x00022750u, 0x00026070u, 0x000492ACu, 0x00036E94u,
@@ -162,7 +164,7 @@ constexpr std::array kHooks = {0x00009628u, 0x00007E34u, 0x00008230u, 0x0000795C
                                0x00036EF8u, 0x00036F44u, 0x000118ACu, 0x0006F434u, 0x0006F504u, 0x0006DCB0u, 0x00008954u,
                                0x00007A68u, 0x0001A804u, 0x0001ADE8u, 0x0001B67Cu, 0x0001BCE8u, 0x0002A4ACu,
                                0x0006252Cu, 0x0001DC48u, 0x000137DCu, 0x00013804u, 0x0001381Cu,
-                               0x00013828u, 0x00013834u, 0x00011D8Cu};
+                               0x00013828u, 0x00013834u, 0x00011D8Cu, 0x00059C7Cu, 0x00059D78u, 0x00072684u};
 
 } // namespace
 

@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -175,6 +176,20 @@ public:
             for (const std::size_t page : ps) page_out(o, r, page);
         small(o);
         return std::move(o.b);
+    }
+    // (tests, BACKUP_SIZES=1: each memory's pages changed since the last backup, its size, theirs unpacked and packed)
+    std::string sizes() const {
+        std::map<std::size_t, std::vector<uint8_t>> by;
+        snaps_.pages([&](std::size_t r, std::size_t p) {
+            const std::vector<uint8_t>& whole = snaps_.region(r);
+            const std::size_t at = p * m3::Snapshots::kPageBytes, n = std::min(m3::Snapshots::kPageBytes, whole.size() - at);
+            by[r].insert(by[r].end(), whole.begin() + static_cast<std::ptrdiff_t>(at), whole.begin() + static_cast<std::ptrdiff_t>(at + n));
+        });
+        std::string out;
+        for (const auto& [r, bytes] : by)
+            out += " [" + std::to_string(r) + "] of " + std::to_string(snaps_.region(r).size() / 1024) + " KB: " + std::to_string(bytes.size() / 1024) +
+                   " KB, " + std::to_string(net::compress(bytes).size() / 1024) + " packed;";
+        return out;
     }
     uint64_t frame() const { return frame_; }
     bool changes_possible() const { return base_ != 0; }

@@ -531,6 +531,7 @@ struct Shared {
     std::atomic<uint32_t> stage_ids_seen{0};
     std::atomic<uint64_t> net_frames{0}, net_stutters{0};
     std::atomic<int64_t> net_worst_ms{0};
+    tools::RollbackEnd rollback_end; // (and ending, before watching again: every guess settled first)
     std::atomic<uint64_t> rollback_from{0}; // (rollback's snapshots and guesses from this frame on: a joiner's, once caught up)
     std::unique_ptr<tools::one_board::Game> one_board_game; // (this run's, else none)
     std::array<tools::one_board::Board*, kMaxBoards> one_board_parts{};
@@ -1763,7 +1764,7 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             // seat (catching up, shown), until this PC keeps up (CatchUp: the seat asked for again).
             if (index == shown && !shared.aside_frame) {
                 auto& session = shared.netplay->session();
-                const bool playing = !shared.spectating && !shared.catching_up && !shared.to_seat && session.seated() && !session.stepped_aside();
+                const bool playing = !shared.spectating && !shared.catching_up && !shared.rollback_end.ending() && !shared.to_seat && session.seated() && !session.stepped_aside();
                 const bool alone_now = one_board && shared.one_board_frame != ~0ull;
                 const bool board_left = shared.one_board == Shared::OneBoard::automatic && !alone_now && !shared.one_board_wanted &&
                                         auto_board.may_switch();
@@ -1836,8 +1837,9 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
                     });
                 if (aside_now) { // (stepped aside: watching from here, a joiner of our own seat; CatchUp asks for it again)
                     shared.aside_frame = 0;
-                    shared.catching_up = true, shared.watching = true;
-                    shared.rollback_from = ~0ull; // (rollback: no guesses or snapshots until caught up again, as a joiner's: g22je -Players 4, 2026-12-03)
+                    // (rollback: no guesses or snapshots until caught up again, as a joiner's: g22je -Players 4, 2026-12-03;
+                    // off, and the watching begun, once the guesses made are settled: below)
+                    shared.rollback_end.begin(frame);
                     std::printf("spikeout: stepped aside at frame %llu: watching, the seat kept\n", static_cast<unsigned long long>(frame));
                 }
             }
@@ -1978,6 +1980,10 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             // furthest of their inputs: one seat alone may be a cabinet whose
             // player left, its inputs stopped where they did), our cabinet then.
             // (tools/net_frame.hpp; Auto may go to one board for a machine that isn't gaining)
+            // (stepped aside, or our cabinet not taken after all: rollback off once every guess made is settled, then
+            // watching: tools::RollbackEnd, as gamerun)
+            if (index == shown && tools::net_frame::rollback_ended(shared.rollback_end, shared.rollback.get(), frame, "spikeout"))
+                shared.catching_up = true, shared.watching = true, shared.rollback_from = ~0ull;
             if (index == shown && shared.catching_up) {
                 // (a catch-up going on past 20 s: a "join" problem report, its timeline and recording, as a stall's)
                 if (!catch_up.on_stuck && shared.problems)
@@ -2002,12 +2008,11 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
                     }
                     shared.netplay->session().take_seat(catch_up.take_at, catch_up.take_frame, catch_up.take_rate); // (a cabinet joined in progress; else nothing)
                 }
-            } else if (index == shown && shared.netplay && !shared.spectating) {
+            } else if (index == shown && shared.netplay && !shared.spectating && !shared.rollback_end.ending()) {
                 // (our cabinet's frame still ahead: reached before the room gets there, else moved or not taken after
                 // all: tools::net_frame::SeatPromise; cancelled, watching again as a step aside's)
                 static tools::net_frame::SeatPromise promise;
-                if (promise.frame_end(*shared.netplay, shown, frame, "spikeout"))
-                    shared.catching_up = true, shared.watching = true, shared.rollback_from = ~0ull; // (as a step aside's)
+                if (promise.frame_end(*shared.netplay, shown, frame, "spikeout")) shared.rollback_end.begin(frame); // (as a step aside's)
             }
             if (index == shown) {
                 const Screen::InputBytes now = out.input();
@@ -2115,7 +2120,7 @@ void run_game(const m3::RomSet& roms, std::size_t index, m3::LinkRing* ring, too
             // (one board: no guesses around a switch between side runs and whole, Game::may_guess; rollback: the frames
             // it may run again keep theirs)
             tools::net_frame::Read read;
-            read.guess = shared.rollback && frame >= shared.rollback_from && (!one_board || one_board->may_guess(frame));
+            read.guess = shared.rollback && frame >= shared.rollback_from && shared.rollback_end.may_guess(frame) && (!one_board || one_board->may_guess(frame));
             read.ahead = shared.rollback_frames, read.quiet_ahead = tools::rollback::quiet_ahead(shared.rollback_depth);
             read.keep = shared.rollback ? shared.rollback_depth + 2 : 0;
             if (shared.net_rec.open()) read.keep = std::max<uint64_t>(read.keep, 16); // (the recording reads them a little later)
@@ -2311,7 +2316,7 @@ void set_up_one_board(Shared& shared) {
     u.spectating = shared.spectating;
     u.rollback = shared.rollback.get();
     u.guess_ahead = shared.rollback_frames;
-    u.rollback_from = &shared.rollback_from;
+    u.rollback_from = &shared.rollback_from, u.rollback_end = &shared.rollback_end;
     u.inputs = shared.inputs;
     shared.one_board_frame = tools::net_frame::set_up_one_board(*shared.one_board_game, u);
     std::printf("spikeout: one board here from frame %llu: the other cabinet held whole until the game is calm, then made from "
@@ -4460,7 +4465,7 @@ int main(int argc, char** argv) {
             if (!start.state_frame) tools::problems::keep_join_state(0, {}); // (a game from its start: the last game's forgotten)
             shared.catching_up = start.state_frame.has_value();
             shared.catch_up_behind = 0, shared.catch_up_start = 0;
-            shared.rollback_from = start.state_frame ? ~0ull : 0; // (joined in progress: none until caught up)
+            shared.rollback_end.clear(), shared.rollback_from = start.state_frame ? ~0ull : 0; // (joined in progress: none until caught up)
             boards = start.seats;
             shared.boards = boards;
             focus = shared.local;
@@ -4494,7 +4499,7 @@ int main(int argc, char** argv) {
             shared.net_state = std::move(*unpacked);
             netgame->session().feed_inputs(*again.state_frame, [&] { netgame->table.reset(); }); // (cleared under the session's lock)
             shared.net_rec.close(), shared.net_record_wanted = true; // (put back from the host's state: recorded again from here)
-            shared.rollback_from = ~0ull; // (rollback: none until caught up)
+            shared.rollback_end.clear(), shared.rollback_from = ~0ull; // (rollback: none until caught up)
             shared.catching_up = true;
         });
         watchdog.arm(true);

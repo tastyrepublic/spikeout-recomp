@@ -130,11 +130,28 @@ $cases = [ordered]@{
     # room's frame then, was "caught up" and asked for its seat at once, still slow (the ask even dropped for good).
     # norb: no rollback. A far player (75 ms each way) instead didn't stand the room long enough to show it)
     'g37' = @{ norb = $true; m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_PLAY_MS = '3000:25:6000'; SPIKEOUT_TEST_LINK = '1000' } -Aside), (M 'p3' 20)) }
+    # (the same player back from stepping aside at frame 7104 each time, its board asked for at the game's ~7,715: it sent
+    # every player its whole board on its return, 5 MB each, the one asked for behind them, the room standing 6-9 s, 2026-12-14)
+    'g42o' = @{ norb = $true; m = @((M 'host' 0 -Env @{ SPIKEOUT_TEST_SEAT_FRAME = '2:7104:3000' }), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_PLAY_MS = '3000:25:5200'; SPIKEOUT_TEST_LINK = '1000' } -Aside), (M 'p3' 20)) }
     # (a slowed player watching so long it falls over 10 s behind (CatchUp::kFreshBehind): every board's state asked for
     # again, run on from it, then its seat taken back. With rollback, every board and one board: g37 had it on every board
     # only (no rollback; its one board never fell that far); one board went out of step after such a state, every check
     # from there (g22jo, its catch-up held 6 s by packets waited for, 2026-12-05))
     'g38' = @{ m = @((M 'host' 0), (M 'p2' 4 -Env (& $slow 3000 6000) -Aside), (M 'p3' 20)) }
+    # (a cabinet not taken after all just as its player runs with the room, guessing (a far one always is): g38e, 3 players,
+    # 2026-12-13: rollback switched off with those guesses not settled, "guessed wrong, too far back to go", out of step for
+    # good. Joined slowly (1.1x: so it asks for its cabinet well ahead), gets there early, given up once, taken again)
+    'g39' = @{ want = @{ p3 = 'rollback off after frame \d+: every guess' };
+               m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 40 -Env ($far + @{ SPIKEOUT_TEST_CATCHUP_SPEED = '1.1'; SPIKEOUT_TEST_GIVE_UP_SEAT = '1' }) -Slowed)) }
+    # (and a far player slowed: it steps aside with guesses of its own not settled)
+    'g40' = @{ want = @{ p2 = 'rollback off after frame \d+: every guess' };
+               m = @((M 'host' 0), (M 'p2' 4 -Env ($far + (& $slow 3000 4500)) -Aside), (M 'p3' 20)) }
+    # (and slowed only long enough to step aside, its other cabinets on side runs by then: it catches up in seconds, never
+    # put back from the host's state (every board whole then), and watches right behind the room on one board, its side runs
+    # wanting buttons not in yet: guessed there with rollback off, g18o, 4 players, 2026-12-13. Its pause:
+    # the late shadow's re-run, as g36's)
+    'g41o' = @{ maxpause = 800; want = @{ p2 = 'rollback off after frame \d+: every guess' };
+               m = @((M 'host' 0), (M 'p2' 4 -Env ($far + (& $slow 4500 4860)) -Aside), (M 'p3' 20)) }
     'g23' = @{ m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 20 -Env $far), (M 'p4' 60)) }                     # a far player, a joiner comes
     'g23l'= @{ m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 20 (& $leave 5000) -Env $far)) }                  # a far player leaves
     'g23h'= @{ m = @((M 'host' 0 (& $leave 5000)), (M 'p2' 4), (M 'p3' 20 -Env $far)) }                  # the host leaves with a far player in

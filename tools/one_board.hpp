@@ -231,6 +231,9 @@ public:
         std::function<uint64_t(std::size_t board)> rewound;
         std::function<void(uint64_t frame)> pin; // (rollback::Linked::pin: nothing gone back to before it)
         uint64_t guess_ahead = 0; // (the frames a guess may run ahead: the rollback's window)
+        // (and whether one may be made at all at a frame: rollback on there, its history kept (not while catching up or
+        // watching, nor from its end on, tools::RollbackEnd). None: always)
+        std::function<bool(uint64_t frame)> guess_allowed;
         uint64_t history = 0;     // (the frames rollback can go back: its snapshots' depth, rollback::Linked::depth)
         uint64_t quiet_ahead = 0; // (and for a player gone quiet: rollback::quiet_ahead of that history, as this board's own read)
         // Rollback, a shadow's state not come by its frame: whether it has (waited for up to `ms`, left to wait_board),
@@ -290,7 +293,15 @@ public:
                 bool guessed = false; // (rollback: a guess where one may be, as a board's own inputs are)
                 if (!in && frame >= table->next(seat)) {
                     const auto waited = std::chrono::steady_clock::now(); // (held_wait_seconds)
-                    const bool guess = rolling() && may_guess(frame);
+                    // (and only with rollback on, as this board's own read: a player stepped aside, watching right behind
+                    // the room, its made cabinets a frame ahead, guessed here with no history kept: "frame 4495 guessed
+                    // wrong, too far back to go (at 5055)", out of step, net-cases -Players 4 g18o, 2026-12-13)
+                    const bool allowed = !settings_.guess_allowed || settings_.guess_allowed(frame);
+                    static const bool held_old = std::getenv("ONEBOARD_HELD_GUESS_OLD") != nullptr; // (tests: as before, said)
+                    if (held_old && !allowed && rolling() && may_guess(frame))
+                        say("held: seat %zu frame %llu guessed with rollback off (board at %llu)\n", seat, (unsigned long long)frame,
+                            (unsigned long long)here->timing.frames());
+                    const bool guess = rolling() && may_guess(frame) && (allowed || held_old);
                     static const bool wait_log = std::getenv("ONEBOARD_WAIT_LOG") != nullptr; // (tests: a wait that never ends, named)
                     if (wait_log && !guess)
                         std::printf("held: waiting for seat %zu frame %llu (board at %llu; the table %llu-%llu)\n", seat,

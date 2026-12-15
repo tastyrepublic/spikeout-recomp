@@ -11,15 +11,13 @@
 //   Free Software Foundation, either version 3 of the License, or (at your
 //   option) any later version.
 //
+// Brought over as of its commit b1f2c16 (2026-10-21), which follows
+// Mednafen's SCSP (tested on hardware): the same output, sample for sample.
+//
 // Changes from it: one object per chip (the original keeps both chips and
-// the MIDI FIFO in globals); RAM in 68000 byte order and 512 KB; register
-// fields at their documented widths (Supermodel widens MDL and PLFOS by a
-// bit as a tuning hack; FM depth follows MAME's scale for the real field);
-// idle slots start released, so the first key-on starts them; reading the
-// MIDI status byte doesn't take a byte from the FIFO, and the FIFO's empty
-// and full flags are kept; timers reload with all 8 bits; the LFO noise is
-// a fixed sequence, so runs repeat; no bounds overruns on odd addresses;
-// MADRS isn't mirrored at 0x7C0.
+// the MIDI FIFO in globals); RAM in 68000 byte order and 512 KB (it has
+// 1 MB); an external input for each side (MAME); the DSP's program decoded
+// once, not on every sample.
 #include "runtime/scsp.hpp"
 #include "runtime/state.hpp"
 
@@ -31,9 +29,8 @@
 namespace m3 {
 namespace {
 
-constexpr int kShift = 12;   // sample position and volume fixed point
-constexpr int kEgShift = 16; // envelope fixed point
-constexpr int kLfoShift = 8;
+constexpr int kShift = 12;     // volume fixed point
+constexpr int kAddrShift = 14; // sample position fixed point, as on the chip
 
 // ---- Slot register fields ----
 struct Fields {
@@ -63,6 +60,7 @@ struct Fields {
     unsigned mdysl() const { return d[7] & 0x3F; }
     unsigned oct() const { return (d[8] >> 11) & 0xF; }
     unsigned fns() const { return d[8] & 0x3FF; }
+    unsigned lfore() const { return d[9] & 0x8000; }
     unsigned lfof() const { return (d[9] >> 10) & 0x1F; }
     unsigned plfows() const { return (d[9] >> 8) & 3; }
     unsigned plfos() const { return (d[9] >> 5) & 7; }
@@ -77,32 +75,11 @@ struct Fields {
 };
 
 // ---- Tables, built once ----
-constexpr double kArTimes[64] = {
-    100000, 100000, 8100.0, 6900.0, 6000.0, 4800.0, 4000.0, 3400.0, 3000.0, 2400.0, 2000.0, 1700.0, 1500.0,
-    1200.0, 1000.0, 860.0,  760.0,  600.0,  500.0,  430.0,  380.0,  300.0,  250.0,  220.0,  190.0,  150.0,
-    130.0,  110.0,  95.0,   76.0,   63.0,   55.0,   47.0,   38.0,   31.0,   27.0,   24.0,   19.0,   15.0,
-    13.0,   12.0,   9.4,    7.9,    6.8,    6.0,    4.7,    3.8,    3.4,    3.0,    2.4,    2.0,    1.8,
-    1.6,    1.3,    1.1,    0.93,   0.85,   0.65,   0.53,   0.44,   0.40,   0.35,   0.0,    0.0};
-constexpr double kDrTimes[64] = {
-    100000,  100000,  118200.0, 101300.0, 88600.0, 70900.0, 59100.0, 50700.0, 44300.0, 35500.0, 29600.0,
-    25300.0, 22200.0, 17700.0,  14800.0,  12700.0, 11100.0, 8900.0,  7400.0,  6300.0,  5500.0,  4400.0,
-    3700.0,  3200.0,  2800.0,   2200.0,   1800.0,  1600.0,  1400.0,  1100.0,  920.0,   790.0,   690.0,
-    550.0,   460.0,   390.0,    340.0,    270.0,   230.0,   200.0,   170.0,   140.0,   110.0,   98.0,
-    85.0,    68.0,    57.0,     49.0,     43.0,    34.0,    28.0,    25.0,    22.0,    18.0,    14.0,
-    12.0,    11.0,    8.5,      7.1,      6.1,     5.4,     4.3,     3.6,     3.1};
-constexpr float kLfoFreq[32] = {0.17f, 0.19f, 0.23f, 0.27f, 0.34f, 0.39f, 0.45f, 0.55f, 0.68f, 0.78f, 0.92f,
-                                1.10f, 1.39f, 1.60f, 1.87f, 2.27f, 2.87f, 3.31f, 3.92f, 4.79f, 6.15f, 7.18f,
-                                8.60f, 10.8f, 14.4f, 17.2f, 21.5f, 28.7f, 43.1f, 57.4f, 86.1f, 172.3f};
-constexpr float kAScale[8] = {0.0f, 0.4f, 0.8f, 1.5f, 3.0f, 6.0f, 12.0f, 24.0f};
-constexpr float kPScale[8] = {0.0f, 7.0f, 13.5f, 27.0f, 55.0f, 112.0f, 230.0f, 494.0f};
 constexpr float kSdlDb[8] = {-1000000.0f, -36.0f, -30.0f, -24.0f, -18.0f, -12.0f, -6.0f, 0.0f};
 
 struct Tables {
-    std::array<int, 64> ar{}, dr{};
     std::array<int32_t, 0x400> eg{};
     std::vector<int> lpan, rpan; // by TL | PAN << 8 | SDL << 13
-    int plfo[4][256]{}, alfo[4][256]{}; // saw, square, triangle, noise
-    int pscales[8][256]{}, ascales[8][256]{};
 
     Tables() : lpan(0x10000), rpan(0x10000) {
         for (int i = 0; i < 0x400; ++i)
@@ -124,32 +101,6 @@ struct Tables {
             lpan[i] = static_cast<int>(static_cast<float>(1 << kShift) * (4.0f * l * tl * sdl));
             rpan[i] = static_cast<int>(static_cast<float>(1 << kShift) * (4.0f * r * tl * sdl));
         }
-        constexpr double srate = Scsp::kSampleRate;
-        ar[0] = dr[0] = ar[1] = dr[1] = 0; // infinite
-        for (int i = 2; i < 64; ++i) {
-            ar[i] = kArTimes[i] != 0.0 ? static_cast<int>((1023 * 1000.0) / (srate * kArTimes[i]) * (1 << kEgShift))
-                                       : 1024 << kEgShift;
-            dr[i] = static_cast<int>((1023 * 1000.0) / (srate * kDrTimes[i]) * (1 << kEgShift));
-        }
-        uint32_t noise = 0x12345678; // a fixed sequence (Supermodel uses rand())
-        for (int i = 0; i < 256; ++i) {
-            alfo[0][i] = 255 - i; // saw
-            plfo[0][i] = i < 128 ? i : i - 256;
-            alfo[1][i] = i < 128 ? 255 : 0; // square
-            plfo[1][i] = i < 128 ? 127 : -128;
-            alfo[2][i] = i < 128 ? 255 - i * 2 : i * 2 - 256; // triangle
-            plfo[2][i] = i < 64 ? i * 2 : i < 128 ? 255 - i * 2 : i < 192 ? 256 - i * 2 : i * 2 - 511;
-            noise = noise * 1103515245u + 12345u;
-            const int a = static_cast<int>((noise >> 16) & 0xFF);
-            alfo[3][i] = a;
-            plfo[3][i] = 128 - a;
-        }
-        for (int s = 0; s < 8; ++s) {
-            for (int i = -128; i < 128; ++i)
-                pscales[s][i + 128] = static_cast<int>((1 << kLfoShift) * std::exp2((kPScale[s] * static_cast<double>(i) / 128.0) / 1200.0));
-            for (int i = 0; i < 256; ++i)
-                ascales[s][i] = static_cast<int>((1 << kLfoShift) * std::pow(10.0, (-kAScale[s] * static_cast<double>(i) / 256.0) / 20.0));
-        }
     }
 };
 
@@ -158,12 +109,45 @@ const Tables& tables() {
     return t;
 }
 
-// An envelope rate with the key-rate scale added. A rate of 0 is no change
-// whatever the scale (the SCSP manual: "when AR = 00H the amount of change is
-// 0", likewise D1R, D2R, RR); Supermodel and MAME add the scale to it too.
-int rate_of(const std::array<int, 64>& table, int base, unsigned r) {
-    if (r == 0) return 0;
-    return table[static_cast<std::size_t>(std::clamp(base + static_cast<int>(r << 1), 0, 63))];
+// ---- Envelope (Supermodel's, following Mednafen's, tested on hardware) ----
+
+// Key rate scaling: KRS and the octave, 0-15, added to every rate; KRS 15 is off.
+unsigned key_scale(const Fields& f) {
+    if (f.krs() == 0xF) return 0;
+    return static_cast<unsigned>(std::clamp(static_cast<int>(f.krs()) + static_cast<int>(f.oct() ^ 8) - 8, 0, 0xF));
+}
+
+// ---- LFO ----
+
+uint32_t next_noise(uint32_t n) { return (n >> 1) | ((((n >> 5) ^ n) & 1) << 16); }
+
+// The pitch LFO: added to the 11-bit frequency number, scaled with it so its
+// depth in cents is about the same for every note (Mednafen's depth, about
+// 210 cents either way at PLFOS 7; the manual's table gives twice that).
+int pitch_lfo(uint8_t c, const Fields& f, uint32_t noise) {
+    if (f.plfos() == 0) return 0;
+    int v = 0;
+    switch (f.plfows()) {
+    case 0: v = static_cast<int8_t>(c & ~1); break;                                                                      // saw
+    case 1: v = (c & 0x80) ? -0x80 : 0x7E; break;                                                                        // square
+    case 2: v = static_cast<int8_t>((((c & 0x3F) ^ ((c & 0x40) ? 0x3F : 0)) ^ ((c & 0x80) ? 0x7F : 0)) << 1); break; // triangle
+    default: v = static_cast<int8_t>(noise & ~1u); break;
+    }
+    v >>= 7 - f.plfos();
+    return (static_cast<int>(0x40 ^ (f.fns() >> 4)) * v) >> 6;
+}
+
+// The amplitude LFO: attenuation added to the envelope's, to about 24 dB at ALFOS 7.
+int amplitude_lfo(uint8_t c, const Fields& f, uint32_t noise) {
+    if (f.alfos() == 0) return 0;
+    unsigned v = 0;
+    switch (f.alfows()) {
+    case 0: v = c & ~1u; break;                                                           // saw
+    case 1: v = (c & 0x80) ? 0xFE : 0; break;                                             // square
+    case 2: v = static_cast<uint8_t>((c ^ ((c & 0x80) ? 0xFF : 0)) << 1); break; // triangle
+    default: v = noise & 0xFE; break;
+    }
+    return static_cast<int>(v >> (7 - f.alfos()));
 }
 
 int clip16(int v) { return std::clamp(v, -32768, 32767); }
@@ -202,7 +186,7 @@ int32_t unpack(uint16_t val) {
     return uval >> exponent;
 }
 
-int32_t sign_extend24(int32_t v) { return static_cast<int32_t>(static_cast<uint32_t>(v) << 8) >> 8; }
+constexpr int32_t sign_extend(int bits, uint32_t v) { return static_cast<int32_t>(v << (32 - bits)) >> (32 - bits); }
 
 } // namespace
 
@@ -227,174 +211,106 @@ int Scsp::active_slots() const {
 
 // ---- Slots ----
 
-void Scsp::compute_eg(Slot& slot) {
-    const Fields f{slot.data};
-    const int octave = static_cast<int>(f.oct() ^ 8) - 8;
-    const int rate = f.krs() != 0xF ? octave + 2 * static_cast<int>(f.krs()) + static_cast<int>((f.fns() >> 9) & 1) : 0;
-    const Tables& t = tables();
-    slot.eg.volume = 0x17F << kEgShift;
-    slot.eg.ar = rate_of(t.ar, rate, f.ar());
-    slot.eg.d1r = rate_of(t.dr, rate, f.d1r());
-    slot.eg.d2r = rate_of(t.dr, rate, f.d2r());
-    slot.eg.rr = rate_of(t.dr, rate, f.rr());
-    slot.eg.dl = 0x1F - static_cast<int>(f.dl());
-    slot.eg.hold = f.eghold() != 0;
-}
-
-void Scsp::compute_lfo(Slot& slot) {
-    const Fields f{slot.data};
-    const Tables& t = tables();
-    const auto step = static_cast<uint32_t>((1 << kLfoShift) * (kLfoFreq[f.lfof()] * 256.0f / kSampleRate));
-    if (f.plfos()) {
-        slot.plfo.step = step;
-        slot.plfo.table = t.plfo[f.plfows()];
-        slot.plfo.scale = t.pscales[f.plfos()];
-    }
-    if (f.alfos()) {
-        slot.alfo.step = step;
-        slot.alfo.table = t.alfo[f.alfows()];
-        slot.alfo.scale = t.ascales[f.alfos()];
-    }
-}
-
-namespace {
-uint32_t pitch_step(const Fields& f) {
-    const int octave = static_cast<int>(f.oct() ^ 8) - 8 + kShift - 10;
-    uint32_t fn = f.fns() + (1u << 10);
-    return octave >= 0 ? fn << octave : fn >> -octave;
-}
-} // namespace
-
 void Scsp::start_slot(Slot& slot) {
     const Fields f{slot.data};
     slot.active = true;
     slot.back = false;
-    slot.nxt = 1u << kShift;
+    slot.nxt = 1u << kAddrShift;
     slot.cur = 0;
-    slot.base = f.pcm8b() ? f.sa() : f.sa() & 0x7FFFE;
-    slot.step = pitch_step(f);
-    compute_eg(slot);
-    slot.eg.state = EgState::Attack;
-    slot.eg.volume = 0x17F << kEgShift;
-    slot.eg.below_dl = false;
-    compute_lfo(slot);
+    slot.base = f.pcm8b() ? f.sa() : f.sa() & 0xFFFFE;
+    slot.eg = EgState::Attack;
+    slot.att = f.ar() + key_scale(f) >= 0x20 ? 0 : 0x280; // an instant attack, or from -60 dB
 }
 
+// KYONB is left as written: registers read back what was written to them.
 void Scsp::stop_slot(Slot& slot, bool keyoff) {
-    if (keyoff) slot.eg.state = EgState::Release;
+    if (keyoff) slot.eg = EgState::Release;
     else slot.active = false;
-    slot.data[0] &= static_cast<uint16_t>(~0x800);
 }
 
-int Scsp::eg_update(Slot& slot) {
+// One sample of a slot's envelope. Each rate clocks it at its own interval:
+// the attack comes to 0 exponentially, decay and release add a fixed amount.
+void Scsp::run_eg(Slot& slot) const {
     const Fields f{slot.data};
-    Eg& eg = slot.eg;
-    switch (eg.state) {
-    case EgState::Attack:
-        eg.volume += eg.ar;
-        if (eg.volume >= (0x3FF << kEgShift)) {
-            if (!f.lpslnk()) {
-                eg.state = EgState::Decay1;
-                if (eg.d1r >= (1024 << kEgShift)) eg.state = EgState::Decay2; // skip decay 1
-            }
-            eg.volume = 0x3FF << kEgShift;
-        }
-        if (eg.hold) return 0x3FF << (kShift - 10);
-        break;
-    case EgState::Decay1:
-        eg.volume = std::max(eg.volume - eg.d1r, 0);
-        if (!eg.below_dl && (eg.volume >> (kEgShift + 5)) <= eg.dl) eg.state = EgState::Decay2;
-        break;
-    case EgState::Decay2:
-        if (f.d2r() == 0) return (eg.volume >> kEgShift) << (kShift - 10);
-        eg.volume = std::max(eg.volume - eg.d2r, 0);
-        break;
-    case EgState::Release:
-        eg.volume -= eg.rr;
-        if (eg.volume <= 0) {
-            eg.volume = 0;
-            stop_slot(slot, false);
-        }
-        break;
+    const int level = slot.att;
+    unsigned base = 0;
+    switch (slot.eg) {
+    case EgState::Attack: base = f.ar(); break;
+    case EgState::Decay1: base = f.d1r(); break;
+    case EgState::Decay2: base = f.d2r(); break;
+    case EgState::Release: base = f.rr(); break;
     }
-    return (eg.volume >> kEgShift) << (kShift - 10);
+    // (a rate of 0 is no change whatever the scale; an attack of 32 and over was instant)
+    const unsigned scaled = base + key_scale(f);
+    if (base != 0 && !(slot.eg == EgState::Attack && scaled >= 0x20)) {
+        const uint32_t sc = sample_count_, changed = (sc ^ (sc - 1)) & (sc ^ 1);
+        const unsigned rate = std::min(0x1Fu, scaled);
+        const unsigned bit = (0x18 - std::min(0x18u, rate)) >> 1;
+        const unsigned odd = rate < 0x18 && (rate & 1) ? 1 : 0;
+        if (((changed | (changed >> odd)) >> (bit + odd)) & 1) {
+            const int by = slot.eg == EgState::Attack ? ~level : 16;
+            const unsigned fast = std::clamp(rate, 0x18u, 0x1Eu);
+            const unsigned shift = ((0x20 - fast) >> 1) + (fast & 1 & (sc >> (bit + 1)));
+            slot.att = static_cast<uint16_t>(std::clamp(level + (by >> shift), 0, 0x3FF));
+        }
+    }
+    // The next phase, from the level before this step. With LPSLNK the decay starts at the loop start (update_slot).
+    if (slot.eg == EgState::Decay1) {
+        if (static_cast<unsigned>(level >> 5) == f.dl()) slot.eg = EgState::Decay2;
+    } else if (slot.eg == EgState::Attack && level == 0 && !f.lpslnk()) {
+        slot.eg = EgState::Decay1;
+    }
 }
 
-int32_t Scsp::update_slot(Slot& slot, int16_t* ring_out) {
+namespace {
+// EGHOLD: full volume during the attack.
+int eg_level(bool attack, int att, const Fields& f) { return attack && f.eghold() ? 0 : att; }
+} // namespace
+
+int32_t Scsp::update_slot(Slot& slot, int pitch, int tremolo, uint16_t noise, int16_t& stack_out) {
     const Fields f{slot.data};
     const Tables& t = tables();
+    const uint32_t step = (((0x400u | f.fns()) + static_cast<uint32_t>(pitch)) << (f.oct() ^ 8)) >> (18 - kAddrShift);
 
-    uint32_t step = slot.step;
-    if (f.plfos()) {
-        slot.plfo.phase = static_cast<uint16_t>(slot.plfo.phase + slot.plfo.step);
-        const int p = slot.plfo.scale[slot.plfo.table[slot.plfo.phase >> kLfoShift] + 128] << (kShift - kLfoShift);
-        step = static_cast<uint32_t>((static_cast<int64_t>(step) * p) >> kShift);
-    }
-
-    uint32_t addr1, addr2;
-    if (f.pcm8b()) {
-        addr1 = slot.cur >> kShift;
-        addr2 = slot.nxt >> kShift;
-    } else {
-        addr1 = (slot.cur >> (kShift - 1)) & 0x7FFFE;
-        addr2 = (slot.nxt >> (kShift - 1)) & 0x7FFFE;
-    }
-    if (f.mdl() != 0 || f.mdxsl() != 0 || f.mdysl() != 0) { // FM: modulation from the ring buffer
+    // FM: the mean of two of the sound stack's entries moves the read address, by 2^MDL at the most (MDL 0-4 none),
+    // wrapping past 1K (the manual's Table 4.17 and Fig. 4.41, as Supermodel cites them).
+    uint32_t fm = 0;
+    if (f.mdl() >= 5) {
         int32_t smp = (ring_[(bufptr_ + f.mdxsl()) & 63] + ring_[(bufptr_ + f.mdysl()) & 63]) / 2;
-        smp *= 1 << 10;                                  // a cycle is 1024
-        smp >>= 0x1A - static_cast<int>(f.mdl());        // MDL 15: +/- 64 pi (MAME's scale)
-        if (!f.pcm8b()) smp *= 2;
-        addr1 += static_cast<uint32_t>(smp);
-        addr2 += static_cast<uint32_t>(smp);
-        const uint32_t mask = f.pcm8b() ? 0x7FFFF : 0x7FFFE;
-        addr1 &= mask;
-        addr2 &= mask;
+        smp = (smp * 1024) >> (0x19 - static_cast<int>(f.mdl()));
+        fm = static_cast<uint32_t>(sign_extend(11, static_cast<uint32_t>(smp)));
     }
 
-    // SSCTL (the SCSP manual): 0 the waveform in memory, 1 noise from the
-    // slot's LFO noise oscillator, 2 all zeros, 3 not available. The noise
-    // algorithm isn't known (MAME uses random numbers): a fixed sequence
-    // here, so runs repeat. The slot otherwise runs as usual (pitch,
-    // envelope, levels). Supermodel and our earlier code played nothing
-    // and left the slot's envelope stopped.
+    // SBCTL changes the data as it is read, before the interpolation. SSCTL: 0 the waveform, 1 noise, 2 zeros (3 not allowed).
+    static constexpr uint16_t kSbctl[4] = {0x0000, 0x7FFF, 0x8000, 0xFFFF};
+    const uint16_t flip = kSbctl[f.sbctl()];
     int32_t sample;
-    const int32_t fpart = static_cast<int32_t>(slot.cur & ((1u << kShift) - 1));
-    if (f.ssctl() == 1) {
-        noise_ = noise_ * 1103515245u + 12345u;
-        sample = static_cast<int16_t>(noise_ >> 16);
-    } else if (f.ssctl() != 0) {
-        sample = 0;
-    } else if (f.pcm8b()) {
-        const int32_t p1 = static_cast<int8_t>(ram_[(slot.base + addr1) & (kRamSize - 1)]) * 256;
-        const int32_t p2 = static_cast<int8_t>(ram_[(slot.base + addr2) & (kRamSize - 1)]) * 256;
-        sample = (p1 * ((1 << kShift) - fpart) + p2 * fpart) >> kShift;
-    } else {
-        const auto word = [&](uint32_t a) {
-            a = (slot.base + a) & (kRamSize - 2);
-            return static_cast<int32_t>(static_cast<int16_t>(ram_[a] << 8 | ram_[a + 1]));
+    if (f.ssctl() == 0) {
+        const auto read = [&](uint32_t pos) {
+            uint32_t w;
+            if (f.pcm8b()) {
+                w = static_cast<uint32_t>(ram_[(slot.base + pos + fm) & (kRamSize - 1)]) << 8;
+            } else {
+                const uint32_t a = (slot.base + 2 * (pos + fm)) & (kRamSize - 2);
+                w = static_cast<uint32_t>(ram_[a] << 8 | ram_[a + 1]);
+            }
+            return static_cast<int32_t>(static_cast<int16_t>(w ^ flip));
         };
-        sample = (word(addr1) * ((1 << kShift) - fpart) + word(addr2) * fpart) >> kShift;
+        const auto part = static_cast<int32_t>(slot.cur & ((1u << kAddrShift) - 1));
+        sample = (read(slot.cur >> kAddrShift) * ((1 << kAddrShift) - part) + read(slot.nxt >> kAddrShift) * part) >> kAddrShift;
+    } else {
+        sample = static_cast<int16_t>((f.ssctl() == 1 ? noise : 0) ^ flip);
     }
-    if (f.sbctl() & 1) sample ^= 0x7FFF;
-    if (f.sbctl() & 2) sample = static_cast<int16_t>(sample ^ 0x8000);
 
     if (slot.back) slot.cur -= step;
     else slot.cur += step;
-    slot.nxt = slot.cur + (1u << kShift);
-
-    addr1 = slot.cur >> kShift;
-    addr2 = slot.nxt >> kShift;
-    if (addr1 >= f.lsa() && !slot.back && f.lpslnk() && slot.eg.state == EgState::Attack) {
-        // The SCSP manual (EG register, LPSLNK, Fig. 4.11): reaching the loop
-        // start under the decay level, the EG decays at D1R and never gets to
-        // decay 2.
-        slot.eg.state = EgState::Decay1;
-        slot.eg.below_dl = (slot.eg.volume >> (kEgShift + 5)) <= slot.eg.dl;
-    }
+    slot.nxt = slot.cur + (1u << kAddrShift);
+    const uint32_t addrs[2] = {slot.cur >> kAddrShift, slot.nxt >> kAddrShift};
+    // LPSLNK (the manual's Fig. 4.11): the attack lasts until the loop start.
+    if (addrs[0] >= f.lsa() && !slot.back && f.lpslnk() && slot.eg == EgState::Attack) slot.eg = EgState::Decay1;
 
     uint32_t* const pos[2] = {&slot.cur, &slot.nxt};
-    const uint32_t addrs[2] = {addr1, addr2};
-    const uint32_t lsa = f.lsa() << kShift, lea = f.lea() << kShift;
+    const uint32_t lsa = f.lsa() << kAddrShift, lea = f.lea() << kAddrShift;
     for (int i = 0; i < 2; ++i) {
         uint32_t& p = *pos[i];
         const uint32_t a = addrs[i];
@@ -425,19 +341,12 @@ int32_t Scsp::update_slot(Slot& slot, int16_t* ring_out) {
         }
     }
 
-    if (!f.sdir()) {
-        if (f.alfos()) {
-            slot.alfo.phase = static_cast<uint16_t>(slot.alfo.phase + slot.alfo.step);
-            const int a = slot.alfo.scale[slot.alfo.table[slot.alfo.phase >> kLfoShift]] << (kShift - kLfoShift);
-            sample = (sample * a) >> kShift;
-        }
-        if (slot.eg.state == EgState::Attack) sample = (sample * eg_update(slot)) >> kShift;
-        else sample = (sample * t.eg[static_cast<std::size_t>(eg_update(slot) >> (kShift - 10))]) >> kShift;
+    if (!f.sdir()) { // (SDIR: without the envelope, the LFO and TL)
+        const int att = std::min(0x3FF, eg_level(slot.eg == EgState::Attack, slot.att, f) + tremolo);
+        sample = (sample * t.eg[static_cast<std::size_t>(0x3FF - att)]) >> kShift;
     }
-    if (!f.stwinh()) {
-        const unsigned enc = (f.sdir() ? 0u : f.tl()) | (7u << 13);
-        *ring_out = static_cast<int16_t>((sample * t.lpan[enc]) >> (kShift + 1));
-    }
+    const unsigned enc = (f.sdir() ? 0u : f.tl()) | (7u << 13);
+    stack_out = static_cast<int16_t>((sample * t.lpan[enc]) >> (kShift + 1));
     return sample;
 }
 
@@ -446,17 +355,37 @@ void Scsp::sample(int32_t& left, int32_t& right, int16_t ext_left, int16_t ext_r
     dsp_.exts = {ext_left, ext_right};
     int32_t l = 0, r = 0;
     for (Slot& slot : slots_) {
-        int16_t* ring = &ring_[bufptr_];
+        const Fields f{slot.data};
+        // The envelope, the LFO and the noise run for every slot, playing or not; a slot stops reading its waveform
+        // once the envelope is at 0x3C0. The pitch LFO and the noise are taken before they step, the amplitude LFO
+        // after (Mednafen's order).
+        if (slot.att >= 0x3C0) slot.active = false;
+        if (slot.eg != EgState::Release || slot.att != 0x3FF) run_eg(slot); // (released and silent: it stays so)
+        const int pitch = pitch_lfo(slot.lfo, f, noise_);
+        const auto noise = static_cast<uint16_t>(noise_ << 8);
+        if (--slot.lfo_time == 0) { // (LFOF 0-31: 0.17-172 Hz)
+            ++slot.lfo;
+            slot.lfo_time = static_cast<uint16_t>((((8 - (f.lfof() & 3)) << 7) >> (f.lfof() >> 2)) - 4);
+        }
+        if (f.lfore()) slot.lfo = 0;
+        noise_ = next_noise(noise_);
+
+        int16_t stack = 0; // (a slot not playing puts out 0)
         if (slot.active) {
-            const int32_t s = update_slot(slot, ring);
-            const Fields f{slot.data};
-            dsp_.mixs[f.isel()] += (s * t.lpan[f.tl() | (f.imxl() << 13)]) >> (kShift - 2);
-            const unsigned enc = f.tl() | (f.dipan() << 8) | (f.disdl() << 13);
+            const int32_t s = update_slot(slot, pitch, amplitude_lfo(slot.lfo, f, noise_), noise, stack);
+            const unsigned tl = f.sdir() ? 0 : f.tl();
+            dsp_.mixs[f.isel()] += (s * t.lpan[tl | (f.imxl() << 13)]) >> (kShift - 2);
+            const unsigned enc = tl | (f.dipan() << 8) | (f.disdl() << 13);
             l += (s * t.lpan[enc]) >> kShift;
             r += (s * t.rpan[enc]) >> kShift;
         }
+        delay_[delay_ptr_] = stack;
+        delay_write_[delay_ptr_] = !f.stwinh();
+        delay_ptr_ = delay_ptr_ + 1 == kStackDelay ? uint8_t{0} : static_cast<uint8_t>(delay_ptr_ + 1); // (now at the oldest)
+        if (delay_write_[delay_ptr_]) ring_[(bufptr_ + 64 - (kStackDelay - 1)) & 63] = delay_[delay_ptr_];
         bufptr_ = static_cast<uint8_t>((bufptr_ + 1) & 63);
     }
+    ++sample_count_;
     dsp_step();
     for (std::size_t i = 0; i < 16; ++i) {
         const Fields f{slots_[i].data};
@@ -494,23 +423,20 @@ uint8_t Scsp::decode_sci(int irq) const {
     return level;
 }
 
-void Scsp::timer_reload(int t) {
-    if (master_) timer_[static_cast<std::size_t>(t)] = (regs_[0x18 / 2 + t] & 0xFF) << 8;
-}
-
+// The timers count up, each clocked on samples that are a multiple of
+// 2^TxCTL, and ask for their interrupt as the count comes to 0xFF; then they
+// wrap and go on. A TIMx written is loaded at the timer's next clock, which
+// it uses up: the interrupt comes 256 - TIMx clocks after the write
+// (Supermodel's, from Mednafen's, tested on hardware).
 void Scsp::tick_timers() {
-    // Each sample, and the MIDI output FIFO (nothing is sent) always empty.
-    if (master_) regs_[0x20 / 2] |= 0x600;
-    for (int t = 0; t < 3; ++t) {
-        int& count = timer_[static_cast<std::size_t>(t)];
-        uint16_t& reg = regs_[0x18 / 2 + t];
-        if (count > 0xFF00) continue; // overflowed: stays until reloaded (Supermodel)
-        count += 1 << (8 - ((reg >> 8) & 7));
-        if (count > 0xFF00) {
-            count = 0xFFFF;
-            regs_[0x20 / 2] |= static_cast<uint16_t>(0x40 << t);
-        }
-        reg = static_cast<uint16_t>((reg & 0xFF00) | (count >> 8));
+    if (!master_) return;
+    regs_[0x20 / 2] |= 0x600; // each sample, and the MIDI output FIFO (nothing is sent) always empty
+    const uint32_t sc = sample_count_ - 1; // (the sample just made)
+    for (std::size_t t = 0; t < 3; ++t) {
+        if (sc & ((1u << ((regs_[0x18 / 2 + t] >> 8) & 7)) - 1)) continue;
+        if (timer_load_[t] >= 0) timer_[t] = static_cast<uint8_t>(timer_load_[t]), timer_load_[t] = -1;
+        else ++timer_[t];
+        if (timer_[t] == 0xFF) regs_[0x20 / 2] |= static_cast<uint16_t>(0x40 << t);
     }
 }
 
@@ -545,25 +471,12 @@ void Scsp::midi_in(uint8_t byte) {
 
 void Scsp::update_slot_reg(int s, uint32_t reg) {
     Slot& slot = slots_[static_cast<std::size_t>(s)];
-    switch (reg & 0x1E) {
-    case 0x00:
-        if (Fields{slot.data}.keyonex()) {
-            for (Slot& s2 : slots_) {
-                const Fields f2{s2.data};
-                if (f2.keyonb() && s2.eg.state == EgState::Release) start_slot(s2);
-                if (!f2.keyonb()) stop_slot(s2, true);
-            }
-            slot.data[0] &= static_cast<uint16_t>(~0x1000);
-        }
-        break;
-    case 0x10: slot.step = pitch_step(Fields{slot.data}); break;
-    case 0x0A:
-        slot.eg.rr = rate_of(tables().dr, 0, Fields{slot.data}.rr());
-        slot.eg.dl = 0x1F - static_cast<int>(Fields{slot.data}.dl());
-        break;
-    case 0x12: compute_lfo(slot); break;
-    default: break;
+    if ((reg & 0x1E) != 0 || !Fields{slot.data}.keyonex()) return;
+    for (Slot& s2 : slots_) {
+        if (!Fields{s2.data}.keyonb()) stop_slot(s2, true);
+        else if (s2.eg == EgState::Release) start_slot(s2);
     }
+    slot.data[0] &= static_cast<uint16_t>(~0x1000);
 }
 
 void Scsp::update_reg(uint32_t reg) {
@@ -574,15 +487,11 @@ void Scsp::update_reg(uint32_t reg) {
         dsp_.rbp = regs_[1] & 0x7F;
         break;
     case 0x08: regs_[4] &= 0xF800; break;
-    case 0x18: timer_reload(0); break;
-    case 0x1A: timer_reload(1); break;
-    case 0x1C: timer_reload(2); break;
-    case 0x22: // SCIRE: clear pending interrupts; an overflowed timer stays pending (Supermodel)
-        if (master_) {
-            regs_[0x20 / 2] &= static_cast<uint16_t>(~regs_[0x22 / 2]);
-            for (int t = 0; t < 3; ++t)
-                if (timer_[static_cast<std::size_t>(t)] == 0xFFFF) regs_[0x20 / 2] |= static_cast<uint16_t>(0x40 << t);
-        }
+    case 0x18: timer_load_[0] = regs_[0x18 / 2] & 0xFF; break;
+    case 0x1A: timer_load_[1] = regs_[0x1A / 2] & 0xFF; break;
+    case 0x1C: timer_load_[2] = regs_[0x1C / 2] & 0xFF; break;
+    case 0x22: // SCIRE: clear pending interrupts
+        if (master_) regs_[0x20 / 2] &= static_cast<uint16_t>(~regs_[0x22 / 2]);
         break;
     case 0x2A: mcieb_ = regs_[0x2A / 2]; break;
     case 0x2E: mcipd_ &= static_cast<uint16_t>(~regs_[0x2E / 2]); break;
@@ -614,9 +523,9 @@ void Scsp::update_reg_read(uint32_t reg) {
     }
     case 0x08: { // monitor: the slot MSLC selects
         const Slot& slot = slots_[(regs_[4] >> 11) & 0x1F];
-        const unsigned ca = (slot.cur >> (kShift + 12)) & 0xF;
-        const unsigned sgc = static_cast<unsigned>(slot.eg.state) & 3;
-        const unsigned eg = (0x1Fu - static_cast<unsigned>(slot.eg.volume >> (kEgShift + 5))) & 0x1F;
+        const unsigned ca = (slot.cur >> (kAddrShift + 12)) & 0xF;
+        const unsigned sgc = static_cast<unsigned>(slot.eg) & 3;
+        const unsigned eg = static_cast<unsigned>(eg_level(slot.eg == EgState::Attack, slot.att, Fields{slot.data}) >> 5) & 0x1F;
         regs_[4] = static_cast<uint16_t>((regs_[4] & 0xF800) | ca << 7 | sgc << 5 | eg);
         break;
     }
@@ -693,6 +602,7 @@ void Scsp::write8(uint32_t addr, uint8_t v) {
             return;
         }
         w = (addr & 1) ? static_cast<uint16_t>((w & 0xFF00) | v) : static_cast<uint16_t>((w & 0x00FF) | v << 8);
+        if ((addr & 1) == 0 && addr >= 0x418 && addr < 0x41E) return; // (a timer's prescaler: its count isn't loaded)
         update_reg(addr & 0x3F);
         return;
     }
@@ -713,15 +623,18 @@ void Scsp::dsp_start() {
     dsp_.last_step = i + 1;
 }
 
+// One sample of the DSP's program. The steps' timing is Supermodel's
+// (b1f2c16), from Mednafen's (tested on hardware) and Neill Corlett's notes:
+// an MRD or MWT only starts a memory access, done during the next step; IWT
+// takes the last word read into MEMS after the step's input was read; ACC,
+// FRC, Y, ADRS and INPUTS keep their values between samples (worked on in
+// locals: kept in the object, they cost a third more time).
 void Scsp::dsp_step() {
     Dsp& d = dsp_;
     if (d.stopped) {
         d.mixs.fill(0);
         return;
     }
-    int32_t acc = 0, shifted = 0, x = 0, y = 0, b = 0, inputs = 0, memval = 0, frc_reg = 0, y_reg = 0;
-    uint32_t adrs_reg = 0;
-    d.efreg.fill(0);
     if (!d.steps_made) { // (the program's fields, once it is written)
         for (std::size_t step = 0; step < d.steps.size(); ++step) {
             const uint16_t* ip = &d.mpro[step * 4];
@@ -730,123 +643,157 @@ void Scsp::dsp_step() {
                              f(ip[1], 6, 0x3F), f(ip[1], 5, 1),  f(ip[1], 0, 0x1F),  f(ip[2], 15, 1), f(ip[2], 14, 1),
                              f(ip[2], 13, 1),   f(ip[2], 12, 1), f(ip[2], 8, 0xF),   f(ip[2], 7, 1),  f(ip[2], 6, 1),
                              f(ip[2], 4, 3),    f(ip[2], 3, 1),  f(ip[2], 2, 1),     f(ip[2], 1, 1),  f(ip[2], 0, 1),
-                             f(ip[3], 15, 1),   f(ip[3], 9, 0x3F), f(ip[3], 2, 0x1F), f(ip[3], 1, 1),  f(ip[3], 0, 1)};
+                             f(ip[3], 8, 1),    f(ip[3], 9, 0x3F), f(ip[3], 2, 0x1F), f(ip[3], 1, 1),  f(ip[3], 0, 1)};
         }
         d.steps_made = true;
     }
+    const uint32_t ring = d.rbp << 12, dec = d.dec, ring_mask = d.rbl - 1;
+    int32_t acc = d.acc, inputs = d.inputs, frc_reg = d.frc_reg, y_reg = d.y_reg, memval = d.memval;
+    uint32_t adrs_reg = d.adrs_reg, rw_addr = d.rw_addr;
+    uint16_t write_val = d.write_val;
+    uint8_t read_pending = d.read_pending;
+    bool write_pending = d.write_pending;
+    // The memory access the last step started, through the chip's one port: a read goes before a write. What it read is
+    // there for an IWT 2 or 3 steps after its MRD.
+    const auto memory = [&] {
+        if (read_pending) {
+            const uint16_t w = ram_word(rw_addr);
+            memval = read_pending == 2 ? static_cast<int16_t>(w) * 256 : unpack(w);
+            read_pending = 0;
+        } else if (write_pending) {
+            set_ram_word(rw_addr, write_val);
+            write_pending = false;
+        }
+    };
     for (int step = 0; step < d.last_step; ++step) {
         const Dsp::Step& o = d.steps[static_cast<std::size_t>(step)];
-        const uint32_t tra = o.tra, twt = o.twt, twa = o.twa, xsel = o.xsel, ysel = o.ysel, ira = o.ira, iwt = o.iwt, iwa = o.iwa;
-        const uint32_t table = o.table, mwt = o.mwt, mrd = o.mrd, ewt = o.ewt, ewa = o.ewa, adrl = o.adrl, frcl = o.frcl;
-        const uint32_t shift = o.shift, yrl = o.yrl, negb = o.negb, zero = o.zero, bsel = o.bsel, nofl = o.nofl;
-        const uint32_t coef = o.coef, masa = o.masa, adreb = o.adreb, nxadr = o.nxadr;
+        // The input: MEMS, MIXS (20 bits) or EXTS (16); any other keeps the last.
+        if (o.ira <= 0x1F) inputs = sign_extend(24, static_cast<uint32_t>(d.mems[o.ira]));
+        else if (o.ira <= 0x2F) inputs = sign_extend(20, static_cast<uint32_t>(d.mixs[o.ira - 0x20u])) * 16;
+        else if (o.ira <= 0x31) inputs = d.exts[o.ira - 0x30u] * 256;
 
-        if (ira <= 0x1F) inputs = d.mems[ira];
-        else if (ira <= 0x2F) inputs = d.mixs[ira - 0x20] * 16; // MIXS is 20 bits
-        else if (ira <= 0x31) inputs = d.exts[ira - 0x30] * 256;
-        else break; // not an input: stop here (Supermodel returns)
-        inputs = sign_extend24(inputs);
-
-        if (iwt) {
-            d.mems[iwa] = memval; // read by the previous MRD
-            if (ira == iwa) inputs = memval;
-        }
-        const int32_t temp_r = sign_extend24(d.temp[(tra + d.dec) & 0x7F]);
-        if (!zero) {
-            b = bsel ? acc : temp_r;
-            if (negb) b = -b;
-        } else {
-            b = 0;
-        }
-        x = xsel ? inputs : temp_r;
-        if (ysel == 0) y = frc_reg;
-        else if (ysel == 1) y = d.coef[coef] >> 3; // COEF is 13 bits
-        else if (ysel == 2) y = (y_reg >> 11) & 0x1FFF;
+        // Y, from the registers as they were before this step.
+        int32_t y;
+        if (o.ysel == 0) y = frc_reg;
+        else if (o.ysel == 1) y = d.coef[o.coef] >> 3; // COEF is 13 bits
+        else if (o.ysel == 2) y = (y_reg >> 11) & 0x1FFF;
         else y = (y_reg >> 4) & 0x0FFF;
-        if (yrl) y_reg = inputs;
+        y = sign_extend(13, static_cast<uint32_t>(y));
+        if (o.yrl) y_reg = inputs & 0xFFFFFF;
 
-        if (shift == 0) shifted = std::clamp(acc, -0x800000, 0x7FFFFF);
-        else if (shift == 1) shifted = std::clamp(acc * 2, -0x800000, 0x7FFFFF);
-        else if (shift == 2) shifted = sign_extend24(acc * 2);
-        else shifted = sign_extend24(acc);
+        // The shifter: the last step's ACC, x1 or x2, to 24 bits, held at the limits (0, 1) or wrapped.
+        int32_t shifted = o.shift == 1 || o.shift == 2 ? acc * 2 : acc;
+        if (o.shift < 2) shifted = std::clamp(shifted, -0x800000, 0x7FFFFF);
+        else shifted = sign_extend(24, static_cast<uint32_t>(shifted));
+        if (o.frcl) frc_reg = o.shift == 3 ? shifted & 0x0FFF : (shifted >> 11) & 0x1FFF;
 
-        y = static_cast<int32_t>(static_cast<uint32_t>(y) << 19) >> 19;
-        acc = static_cast<int32_t>((static_cast<int64_t>(x) * y) >> 12) + b;
+        const int32_t temp = sign_extend(24, static_cast<uint32_t>(d.temp[(o.tra + dec) & 0x7F]));
+        const int32_t x = o.xsel ? inputs : temp;
+        int32_t b = o.zero ? 0 : o.bsel ? acc : temp;
+        if (o.negb) b = -b;
+        acc = sign_extend(26, static_cast<uint32_t>(static_cast<int32_t>((static_cast<int64_t>(x) * y) >> 12) + b));
 
-        if (twt) d.temp[(twa + d.dec) & 0x7F] = shifted;
-        if (frcl) frc_reg = shift == 3 ? shifted & 0x0FFF : (shifted >> 11) & 0x1FFF;
+        if (o.ewt) d.efreg[o.ewa] = static_cast<int16_t>(shifted >> 8);
+        if (o.twt) d.temp[(o.twa + dec) & 0x7F] = shifted;
+        if (o.iwt) d.mems[o.iwa] = memval; // (this step's input was read before it)
 
-        if (mrd || mwt) {
-            uint32_t addr = d.madrs[masa];
-            if (!table) addr += d.dec;
-            if (adreb) addr += adrs_reg & 0x0FFF;
-            if (nxadr) ++addr;
-            addr &= table ? 0xFFFF : d.rbl - 1;
-            addr += d.rbp << 12;
-            if (mrd && (step & 1)) // memory only on odd steps
-                memval = nofl ? ram_word(addr) << 8 : unpack(ram_word(addr));
-            if (mwt && (step & 1)) set_ram_word(addr, nofl ? static_cast<uint16_t>(shifted >> 8) : pack(shifted));
+        // The last step's memory access, then this one's started. The address is worked out on every step: a write
+        // left waiting behind a read goes to the next step's.
+        memory();
+        uint32_t addr = d.madrs[o.masa] + o.nxadr;
+        if (o.adreb) addr += static_cast<uint32_t>(sign_extend(12, adrs_reg));
+        if (o.table) addr &= 0xFFFF;
+        else addr = (addr + dec) & ring_mask;
+        rw_addr = addr + ring;
+        if (o.mrd) read_pending = o.nofl ? 2 : 1;
+        if (o.mwt) {
+            write_pending = true;
+            write_val = o.nofl ? static_cast<uint16_t>(shifted >> 8) : pack(shifted);
         }
-        if (adrl) adrs_reg = shift == 3 ? (shifted >> 12) & 0xFFF : static_cast<uint32_t>(inputs >> 16);
-        if (ewt) d.efreg[ewa] = static_cast<int16_t>(d.efreg[ewa] + (shifted >> 8));
+        if (o.adrl) adrs_reg = static_cast<uint32_t>(o.shift == 3 ? shifted >> 12 : inputs >> 16) & 0xFFF;
     }
+    // The steps past the program are empty ones, which the chip still runs: the memory accesses left are done (the
+    // write at MADRS[0] + DEC), the input is MEMS[0] and ACC is TEMP[DEC] * FRC + TEMP[DEC].
+    for (int step = d.last_step; step < 128 && step < d.last_step + 2; ++step) {
+        memory();
+        rw_addr = ((d.madrs[0] + dec) & ring_mask) + ring;
+        inputs = sign_extend(24, static_cast<uint32_t>(d.mems[0]));
+        const int32_t temp = sign_extend(24, static_cast<uint32_t>(d.temp[dec & 0x7F]));
+        const int32_t y = sign_extend(13, static_cast<uint32_t>(frc_reg));
+        acc = sign_extend(26, static_cast<uint32_t>(static_cast<int32_t>((static_cast<int64_t>(temp) * y) >> 12) + temp));
+    }
+    d.acc = acc, d.inputs = inputs, d.frc_reg = frc_reg, d.y_reg = y_reg, d.adrs_reg = adrs_reg;
+    d.memval = memval, d.rw_addr = rw_addr, d.write_val = write_val, d.read_pending = read_pending, d.write_pending = write_pending;
     --d.dec;
     d.mixs.fill(0);
 }
 
-// The chip's RAM is the sound board's to save. An LFO's tables are kept
-// as the row of the table they point to.
+// The chip's RAM is the sound board's to save.
 void Scsp::state(State& s) {
-    s.tag(master_ ? "scsp1" : "scsp2");
-    auto row = [&s](const int*& p, const auto& rows) {
-        int32_t i = -1;
-        for (std::size_t k = 0; k < std::size(rows) && !s.loading(); ++k)
-            if (p == rows[k]) i = static_cast<int32_t>(k);
-        s.io(i);
-        if (!s.loading()) return;
-        if (i < -1 || i >= static_cast<int32_t>(std::size(rows))) throw std::runtime_error("save state: an SCSP LFO table out of range");
-        p = i >= 0 ? rows[i] : nullptr;
-    };
-    const Tables& t = tables();
+    if (s.tagged(master_ ? "scsp1" : "scsp2")) {
+        old_state(s);
+        check_loaded();
+        return;
+    }
+    s.tag(master_ ? "scsp1 v2" : "scsp2 v2");
     s.io(regs_);
     for (Slot& slot : slots_) {
-        s.io(slot.data), s.io(slot.active), s.io(slot.base), s.io(slot.cur), s.io(slot.nxt), s.io(slot.step);
-        Eg& eg = slot.eg;
-        s.io(slot.back), s.io(eg.volume), s.io(eg.state), s.io(eg.ar), s.io(eg.d1r), s.io(eg.d2r), s.io(eg.rr);
-        s.io(eg.dl), s.io(eg.hold), s.io(eg.below_dl);
-        for (Lfo* lfo : {&slot.plfo, &slot.alfo}) s.io(lfo->phase), s.io(lfo->step);
-        row(slot.plfo.table, t.plfo), row(slot.plfo.scale, t.pscales);
-        row(slot.alfo.table, t.alfo), row(slot.alfo.scale, t.ascales);
+        s.io(slot.data), s.io(slot.active), s.io(slot.base), s.io(slot.cur), s.io(slot.nxt), s.io(slot.back);
+        s.io(slot.eg), s.io(slot.att), s.io(slot.lfo), s.io(slot.lfo_time);
     }
     Dsp& d = dsp_;
     s.io(d.rbp), s.io(d.rbl), s.io(d.coef), s.io(d.madrs), s.io(d.mpro), s.io(d.temp), s.io(d.mems), s.io(d.dec);
     s.io(d.mixs), s.io(d.exts), s.io(d.efreg), s.io(d.stopped), s.io(d.last_step);
+    s.io(d.acc), s.io(d.inputs), s.io(d.frc_reg), s.io(d.y_reg), s.io(d.adrs_reg);
+    s.io(d.memval), s.io(d.rw_addr), s.io(d.write_val), s.io(d.read_pending), s.io(d.write_pending);
     if (s.loading()) d.steps_made = false;
-    s.io(ring_), s.io(bufptr_), s.io(noise_), s.io(timer_), s.io(mcieb_), s.io(mcipd_);
+    s.io(ring_), s.io(bufptr_), s.io(delay_), s.io(delay_write_), s.io(delay_ptr_), s.io(noise_), s.io(sample_count_);
+    s.io(timer_), s.io(timer_load_), s.io(mcieb_), s.io(mcipd_);
     s.io(midi_), s.io(midi_w_), s.io(midi_r_);
     if (s.loading()) check_loaded();
 }
 
-// What indexes a table: a slot's envelope (its volume and rates as the chip leaves them), a playing slot's LFOs
-// switched on, the DSP's last step and the ring buffer's position.
-void Scsp::check_loaded() const {
-    const Tables& t = tables();
-    auto is_rate = [](const std::array<int, 64>& rates, int v) {
-        return v == 0 || std::find(rates.begin(), rates.end(), v) != rates.end();
-    };
-    for (const Slot& slot : slots_) {
-        const Eg& eg = slot.eg;
-        if (eg.volume < 0 || eg.volume > (0x3FF << kEgShift) || !is_rate(t.ar, eg.ar) || !is_rate(t.dr, eg.d1r) ||
-            !is_rate(t.dr, eg.d2r) || !is_rate(t.dr, eg.rr))
-            throw std::runtime_error("save state: an SCSP envelope out of range");
-        const Fields f{slot.data};
-        if (slot.active && ((f.plfos() && (!slot.plfo.table || !slot.plfo.scale)) ||
-                            (f.alfos() && (!slot.alfo.table || !slot.alfo.scale))))
-            throw std::runtime_error("save state: an SCSP LFO switched on without its tables");
+// A state in the layout before (tools' kStateFormat 6 and older), loaded: the sounds playing go on from where they
+// were, their envelopes at the same level; the LFOs and the DSP's registers start anew.
+void Scsp::old_state(State& s) {
+    s.io(regs_);
+    for (Slot& slot : slots_) {
+        uint32_t step = 0;
+        int volume = 0;
+        std::array<int, 5> rates{};
+        std::array<bool, 2> flags{};
+        s.io(slot.data), s.io(slot.active), s.io(slot.base), s.io(slot.cur), s.io(slot.nxt), s.io(step);
+        s.io(slot.back), s.io(volume), s.io(slot.eg), s.io(rates), s.io(flags);
+        for (int lfo = 0; lfo < 2; ++lfo) {
+            uint16_t phase = 0;
+            s.io(phase), s.io(step);
+        }
+        std::array<int32_t, 4> rows{};
+        s.io(rows);
+        slot.cur <<= 2, slot.nxt <<= 2; // (12 bits of fraction then)
+        slot.att = static_cast<uint16_t>(0x3FF - std::clamp(volume >> 16, 0, 0x3FF));
+        slot.lfo = 0, slot.lfo_time = 1;
     }
+    std::array<int, 3> timers{}; // (8 bits of fraction)
+    dsp_ = Dsp{};
+    Dsp& d = dsp_;
+    s.io(d.rbp), s.io(d.rbl), s.io(d.coef), s.io(d.madrs), s.io(d.mpro), s.io(d.temp), s.io(d.mems), s.io(d.dec);
+    s.io(d.mixs), s.io(d.exts), s.io(d.efreg), s.io(d.stopped), s.io(d.last_step);
+    s.io(ring_), s.io(bufptr_), s.io(noise_), s.io(timers), s.io(mcieb_), s.io(mcipd_);
+    s.io(midi_), s.io(midi_w_), s.io(midi_r_);
+    for (std::size_t t = 0; t < 3; ++t) timer_[t] = static_cast<uint8_t>(timers[t] >> 8), timer_load_[t] = -1;
+    delay_ = {}, delay_write_ = {}, delay_ptr_ = 0;
+    noise_ = 1, sample_count_ = 0;
+}
+
+// What indexes a table: the envelopes' levels, the DSP's last step and the ring buffers' positions.
+void Scsp::check_loaded() const {
+    for (const Slot& slot : slots_)
+        if (slot.att > 0x3FF || slot.eg > EgState::Release) throw std::runtime_error("save state: an SCSP envelope out of range");
     if (dsp_.last_step < 0 || dsp_.last_step > static_cast<int>(dsp_.steps.size()))
         throw std::runtime_error("save state: the SCSP DSP's last step out of range");
-    if (bufptr_ >= ring_.size()) throw std::runtime_error("save state: the SCSP ring buffer's position out of range");
+    if (bufptr_ >= ring_.size() || delay_ptr_ >= kStackDelay)
+        throw std::runtime_error("save state: the SCSP ring buffer's position out of range");
 }
 
 } // namespace m3

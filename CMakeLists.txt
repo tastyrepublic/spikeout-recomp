@@ -841,6 +841,7 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_snapshots.cpp
         tests/test_state_load.cpp
         tests/test_delay.cpp
+        tests/test_rollback_end.cpp
         tests/test_install.cpp
         tests/test_reports.cpp)
     target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install spikeout_warnings)
@@ -865,7 +866,7 @@ if(SPIKEOUT_BUILD_TESTS)
         DEPENDS gen_lifter_tests
         COMMENT "Lifting the lifter test program"
         VERBATIM)
-    add_executable(lifter_tests tests/test_main.cpp tests/lifter/lifter_tests.cpp ${lifter_test_cpp})
+    add_executable(lifter_tests tests/test_main.cpp tests/test_enemy_slots.cpp tests/lifter/lifter_tests.cpp ${lifter_test_cpp})
     target_include_directories(lifter_tests PRIVATE tests)
     target_link_libraries(lifter_tests PRIVATE lifter_test_program recomp_runtime spikeout_warnings)
     add_test(NAME lifter_tests COMMAND lifter_tests)

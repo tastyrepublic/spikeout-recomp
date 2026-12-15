@@ -41,7 +41,7 @@
 #include <vector>
 
 // Bump when the IR back end or the helpers change what code they make: old caches are then not used.
-static constexpr const char* kTranslatorVersion = "spikeout-jit 5"; // (2: FPRF worked out when looked at; 3: the handshake's hooks 0x6F434, 0x6F504; 4: the link's 0x6DCB0; 5: the 2D queue wait 0x8954)
+static constexpr const char* kTranslatorVersion = "spikeout-jit 6"; // (2: FPRF worked out when looked at; 3: the handshake's hooks 0x6F434, 0x6F504; 4: the link's 0x6DCB0; 5: the 2D queue wait 0x8954; 6: the empty enemy slots' 0x59C7C, 0x59D78, 0x72684)
 static constexpr uint32_t kParts = 48; // modules, compiled side by side (independent of the thread count: same objects)
 
 namespace recomp {

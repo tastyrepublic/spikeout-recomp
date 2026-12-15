@@ -8,7 +8,7 @@
 //            [--name TEXT] [--quiet]
 //
 // --line SEAT:SPEC   that seat's line (SEAT a number from 1, or "all"), SPEC as SPIKEOUT_TEST_LINE's: up=KB/s,
-//                    upqueue=MS, upsteps=KB@S;KB@S, cross=KB/s, greedy=MS, down=KB/s, downqueue=MS, downsteps=..., out=MS,
+//                    upqueue=MS, upsteps=KB@S;KB@S, cross=KB/s, greedy=MS, down=KB/s, downqueue=MS, downsteps=..., out=MS, outsteps=MS@S;MS@S,
 //                    in=MS, jitter=MS, spike=MS@S, loss=%, burst=%@N, bunch=MS. Later ones add to earlier ones.
 // --backups SEAT:KB  that seat sends a backup of KB to every other seat whenever the last is through (one board's
 //                    steady upload), at most every FRAMES frames (default 1).

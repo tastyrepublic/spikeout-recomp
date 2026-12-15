@@ -27,6 +27,7 @@
 // slave hasn't reached) is made from the slave's own newest for now.
 #pragma once
 
+#include "games/spikeofe_hooks.hpp"
 #include "recomp/context.hpp"
 #include "recomp/frame_timing.hpp"
 #include "runtime/bus.hpp"
@@ -1071,8 +1072,9 @@ private:
                 }
         }
     };
-    static void worker_hook(recomp::Context&, uint32_t pc, void* user) {
+    static void worker_hook(recomp::Context& c, uint32_t pc, void* user) {
         Exec& e = *static_cast<Exec*>(user);
+        if (m3::games::resets_empty_enemies(pc)) return m3::games::reset_empty_enemies(c, pc); // (its own of each character with them: kCharacterOwn)
         if (e.in_tasks && pc == kVblankWait) throw TasksDrawing{};
         if (e.inside && pc == kTransferLoop) e.bus.write8(kTransferBusy, 0);
         if (e.inside) handshake_hook(e, pc);
@@ -1507,6 +1509,10 @@ inline void Cabinets::shake(Remote& r, uint32_t kind) {
 }
 
 inline bool Cabinets::hook(uint32_t pc) {
+    if ((main_.in_drawing || main_.inside) && m3::games::resets_empty_enemies(pc)) { // (as worker_hook)
+        m3::games::reset_empty_enemies(c_, pc);
+        return true;
+    }
     if (main_.in_drawing) { // (the master's capture: on through its drawing to its main loop's 0x36E94)
         if (pc == kVblankLoop) bus_.write8(kVblankCount, static_cast<uint8_t>(bus_.read8(kVblankCount) + 1));
         if (pc == kTransferLoop) bus_.write8(kTransferBusy, 0);

@@ -53,7 +53,7 @@ struct TestLine {
 
     // From the environment:
     // - SPIKEOUT_TEST_LINE=key=value,... with keys up, upqueue, upsteps (KB@S;KB@S...), cross, greedy, down, downqueue,
-    //   downsteps, out (ms), in (ms), jitter, spike (ms@every s), loss (%), burst (% chance, then @length), bunch (ms).
+    //   downsteps, out (ms), outsteps (MS@S;MS@S...), in (ms), jitter, spike (ms@every s), loss (%), burst (% chance, then @length), bunch (ms).
     //   Speeds in KB/s (1024 bytes).
     // - The older switches, still taken: SPIKEOUT_TEST_LINK=KB[,LOSS] (the upload, a second's queue), SPIKEOUT_TEST_LATENCY
     //   =MS[,MS@SECONDS...], SPIKEOUT_TEST_LATENCY_IN=MS, SPIKEOUT_TEST_JITTER=MS[,SPIKE_MS@EVERY_S].
@@ -115,6 +115,10 @@ struct TestLine {
             else if (key == "downqueue") down_queue_ms = x;
             else if (key == "downsteps") down_steps = steps();
             else if (key == "out") latency_out = {{0.0, x}};
+            else if (key == "outsteps") { // (MS@S;MS@S: steps() reads speeds, in KB)
+                latency_out = steps();
+                for (auto& s : latency_out) s.second /= 1024;
+            }
             else if (key == "in") latency_in_ms = x;
             else if (key == "jitter") jitter_ms = x;
             else if (key == "spike") std::sscanf(value.c_str(), "%lf@%lf", &spike_ms, &spike_every_s);
