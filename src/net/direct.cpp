@@ -51,7 +51,10 @@ enum Kind : uint8_t {
     kBeacon,     // host -> every network it is on (kDirectDiscoveryPort): build, room, name, seats, taken, started, port
     kPunch,      // host -> a joiner's addresses (the lobby's): only to open the host's router to them
     kClosed,     // host -> every network its beacons go to: room: it is closed (an older build ignores it: gone in 3 s)
+    kVoice,      // player -> player: team voice (net/voice_link.hpp makes and reads it), never waited for
+    kRemoved,    // host -> a player, before the start: the host removed it from the room
 };
+constexpr std::size_t kVoiceKept = 64; // (voice datagrams come and not yet taken: the oldest go first)
 
 constexpr std::size_t kPiece = 1200;                         // a segment's piece (a datagram's safe size)
 constexpr auto kInGameLimit = std::chrono::seconds(10);      // a player waited for this long is gone
@@ -164,8 +167,12 @@ struct DirectRoom::Impl {
     std::vector<Punch> punches;
     Clock::time_point epoch = Clock::now();
 
+    // The host: the places of players it removed (their late datagrams, and a hello sent again, not taken)
+    std::deque<Address> removed;
+    uint64_t next_joined = 0;
     struct Peer {
         bool present = false, ready = false;
+        uint64_t joined = 0; // (the host: which player this is: a removal confirmed against the one shown)
         std::string name;
         std::vector<Address> candidates; // where it may be reached
         std::optional<Address> address;  // where it answered from
@@ -205,6 +212,7 @@ struct DirectRoom::Impl {
     };
     std::mutex send_lock;
     std::deque<Held> held;
+    std::deque<DirectRoom::VoiceDatagram> voice_in; // (team voice come, for take_voice)
     std::mt19937 loss_random{12345};
 
     void say(const std::string& s) {
@@ -291,13 +299,19 @@ struct DirectRoom::Impl {
         if (!r.ok || n != seats) return;
         for (uint8_t s = 0; s < n; ++s) {
             Peer& p = peer[s];
-            p.present = r.u8() != 0;
-            p.ready = r.u8() != 0;
-            p.name = r.str();
+            const bool present = r.u8() != 0, ready = r.u8() != 0;
+            std::string name = r.str();
             const uint8_t c = r.u8();
             std::vector<Address> cands;
             for (uint8_t i = 0; i < c && r.ok; ++i) cands.push_back(r.addr());
-            if (s != 0 && s != my_seat) p.candidates = cands;
+            if (!r.ok) return;
+            if (s != 0 && s != my_seat) {
+                // (before the start, a seat emptied or taken by someone else: nothing of the one before kept (its
+                // address: our pings went on to the player who had left or was removed))
+                if (!started && (!present || p.name != name || cands != p.candidates)) p = Peer{};
+                p.candidates = std::move(cands);
+            }
+            p.present = present, p.ready = ready, p.name = std::move(name);
         }
         for (uint8_t a = 0; a < n; ++a)
             for (uint8_t b = 0; b < n; ++b) {
@@ -349,6 +363,7 @@ struct DirectRoom::Impl {
                 send_raw(d.from, w.out);
             };
             if (b != build || protocol != kDirectProtocol) return refuse("that room is on another version of the game");
+            if (was_removed(d.from)) return refuse("the host removed you from this room");
             uint8_t seat = 0xFF;
             for (uint8_t s = 1; s < seats; ++s)
                 if (peer[s].present && peer[s].address && peer[s].address->same_place(d.from)) seat = s;
@@ -360,6 +375,7 @@ struct DirectRoom::Impl {
                 Peer& p = peer[seat];
                 p = Peer{};
                 p.present = true, p.name = name, p.candidates = cands, p.address = d.from, p.heard = Clock::now();
+                p.joined = ++next_joined;
                 say("direct: " + name + " joined, seat " + std::to_string(seat + 1));
             }
             Writer w = head(kWelcome);
@@ -391,6 +407,16 @@ struct DirectRoom::Impl {
             return;
         }
         if (sid != session || my_seat == 0xFF) return;
+        if (hosting && was_removed(d.from)) return;
+        if (kind == kRemoved) {
+            if (!hosting && !started && host_address.same_place(d.from) && ended.empty()) {
+                ended = "the host removed you from the room";
+                say("direct: " + ended);
+                my_seat = 0xFF, stopped = true; // (nothing more sent: no goodbye either)
+                changed.notify_all();
+            }
+            return;
+        }
         if (kind == kRoster) {
             if (hosting) return;
             peer[0].heard = Clock::now();
@@ -401,8 +427,15 @@ struct DirectRoom::Impl {
         const uint8_t from = r.u8();
         if (!r.ok || from >= seats || from == my_seat) return;
         Peer& p = peer[from];
+        if (!p.present) return; // (a seat left or removed: its late datagrams)
         p.heard = Clock::now();
         if (!p.address) p.address = d.from; // (the first place it answered from)
+        if (kind == kVoice) {
+            if (!p.present) return;
+            if (voice_in.size() >= kVoiceKept) voice_in.pop_front();
+            voice_in.push_back({from, r.rest()});
+            return;
+        }
         switch (kind) {
         case kReady:
             if (hosting) p.ready = r.u8() != 0;
@@ -506,6 +539,9 @@ struct DirectRoom::Impl {
             break;
         default: break;
         }
+    }
+    bool was_removed(const Address& a) const {
+        return std::any_of(removed.begin(), removed.end(), [&](const Address& r) { return r.same_place(a); });
     }
     void send_ack(uint8_t to) {
         Writer w = head(kAck);
@@ -753,6 +789,7 @@ DirectRoom::View DirectRoom::view() const {
     v.seats = m.seats, v.my_seat = m.my_seat, v.started = m.started, v.ended = m.ended;
     for (uint8_t s = 0; s < m.seats; ++s) {
         v.seat[s].present = m.peer[s].present, v.seat[s].ready = m.peer[s].ready, v.seat[s].name = m.peer[s].name;
+        v.seat[s].joined = m.peer[s].joined;
         if (s == m.my_seat) v.seat[s].name = m.my_name;
     }
     // (each pair: the worse of the two sides' measures: ours where we're one side, the host's list for the others)
@@ -764,6 +801,24 @@ DirectRoom::View DirectRoom::view() const {
             v.links[a][b] = v.links[b][a] = Impl::worse(la, lb);
         }
     return v;
+}
+
+void DirectRoom::send_voice(uint8_t seat, const std::vector<uint8_t>& data) {
+    Impl& m = *impl_;
+    std::lock_guard g(m.lock);
+    if (m.my_seat == 0xFF || seat >= m.seats || seat == m.my_seat || !m.peer[seat].present || data.empty() || m.stopped) return;
+    Writer w = m.head(kVoice);
+    w.u8(m.my_seat);
+    w.bytes(data.data(), data.size());
+    m.send_peer(seat, w);
+}
+
+std::vector<DirectRoom::VoiceDatagram> DirectRoom::take_voice() {
+    Impl& m = *impl_;
+    std::lock_guard g(m.lock);
+    std::vector<VoiceDatagram> out(std::make_move_iterator(m.voice_in.begin()), std::make_move_iterator(m.voice_in.end()));
+    m.voice_in.clear();
+    return out;
 }
 
 void DirectRoom::set_ready(bool ready) {
@@ -885,6 +940,23 @@ std::pair<uint8_t, int> DirectRoom::waiting() const {
 DirectRoom::Counters DirectRoom::counters() const {
     std::lock_guard g(impl_->lock);
     return impl_->counters;
+}
+
+bool DirectRoom::remove(uint8_t seat, uint64_t joined) {
+    Impl& m = *impl_;
+    std::lock_guard g(m.lock);
+    if (!m.hosting || m.started || m.stopped || !m.ended.empty() || seat == 0 || seat >= m.seats) return false;
+    Impl::Peer& p = m.peer[seat];
+    if (!p.present || p.joined != joined || !p.address) return false; // (gone meanwhile, or someone else there now)
+    if (m.removed.size() >= 64) m.removed.pop_front();
+    m.removed.push_back(*p.address);
+    Writer w = m.head(kRemoved);
+    for (int i = 0; i < 3; ++i) m.send_peer(seat, w); // (three times: one may be lost; its quiet ends it anyway, 5 s)
+    m.say("direct: " + p.name + " removed by the host");
+    p = Impl::Peer{};
+    m.send_roster();
+    m.changed.notify_all();
+    return true;
 }
 
 void DirectRoom::stop() {

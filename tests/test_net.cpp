@@ -380,6 +380,43 @@ TEST_CASE("net session: the host closing the room before the game starts takes t
     CHECK(!guest.running());
 }
 
+// The host removing a player before the start (the owner's to-do, 2026-12-15): told why (removed(), the room closed for
+// it), a join again refused, its seat free for someone else whom the others reach (not the address of the one before).
+TEST_CASE("net session: the host removes a player before the start, someone else takes the seat") {
+    auto wait = [](auto done) {
+        for (int i = 0; i < 300 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return done();
+    };
+    using State = Session::SeatView::State;
+    Session host(Seen{}.callbacks(), 42), a(Seen{}.callbacks(), 42), c(Seen{}.callbacks(), 42);
+    auto b = std::make_unique<Session>(Seen{}.callbacks(), 42);
+    CHECK(host.host("host", 3));
+    GameInfo game{host.session_id(), 42, "host", 3, 1, false, Address{0x7F000001u, host.port()}, {}};
+    CHECK(a.join(game, "alex"));
+    CHECK(wait([&] { return host.ready_players() == 2; }));
+    CHECK(b->join(game, "sam"));
+    CHECK(wait([&] { return host.ready_players() == 3 && a.seats()[2].state == State::playing; }));
+    const auto shown = host.seats()[2];
+    CHECK(shown.name == "sam");
+    CHECK(shown.player != 0);
+    CHECK(!a.remove(2, a.seats()[2].player));     // (only the host)
+    CHECK(!host.remove(2, shown.player + 1));     // (someone else than the one shown)
+    CHECK(!host.remove(0, shown.player));         // (never the host)
+    CHECK(host.remove(2, shown.player));
+    CHECK(host.seats()[2].state == State::open);
+    CHECK(wait([&] { return b->room_closed(); }));
+    CHECK(b->removed());
+    CHECK(!a.room_closed());
+    CHECK(!a.removed());
+    CHECK(wait([&] { return a.seats()[2].state == State::open; }));
+    CHECK(!host.remove(2, shown.player)); // (gone already)
+    b.reset(); // (its goodbye, to a room that has let it go)
+    CHECK(c.join(game, "kim"));
+    CHECK(wait([&] { return host.seats()[2].state == State::playing && a.seats()[2].name == "kim"; }));
+    CHECK(wait([&] { return a.seats()[2].round_trip >= 0; })); // (a reaches kim: not the address of the one removed)
+    CHECK(!host.running());
+}
+
 TEST_CASE("net session: a late joiner asking for its cabinet as the host leaves gets it from the new host") {
     Seen host_seen, a_seen, b_seen;
     std::atomic<bool> host_wanted{false};
@@ -641,6 +678,38 @@ TEST_CASE("net lists: an arcade link room closed before the list is read isn't s
     room.reset();
     CHECK(listed(list.poll(), id) == nullptr);
     CHECK(!becomes(list, id, true, 500));
+}
+
+// The host removing a player before the start (the owner's to-do, 2026-12-15): told why, out of the room, its seat
+// free and taken by someone else, the others' copies of the seat (its address) not kept from the one before.
+TEST_CASE("net lists: an arcade link room's host removes a player, someone else takes the seat") {
+    auto wait = [](auto done) {
+        for (int i = 0; i < 300 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return done();
+    };
+    DirectRoom host(42), a(42), b(42), c(42);
+    CHECK(host.host("host", 3));
+    const Address at{0x7F000001u, host.port()};
+    CHECK(a.join(at, "alex"));
+    CHECK(wait([&] { return a.view().my_seat != 0xFF; }));
+    CHECK(b.join(at, "sam"));
+    CHECK(wait([&] { return b.view().my_seat != 0xFF && host.view().seat[2].present && a.view().seat[2].present; }));
+    const uint8_t seat = b.view().my_seat;
+    const auto shown = host.view().seat[seat];
+    CHECK(!a.remove(seat, shown.joined));             // (only the host)
+    CHECK(!host.remove(seat, shown.joined + 1));      // (someone else than the one shown)
+    CHECK(!host.remove(0, host.view().seat[0].joined)); // (never the host)
+    CHECK(host.remove(seat, shown.joined));
+    CHECK(!host.view().seat[seat].present);
+    CHECK(wait([&] { return !b.view().ended.empty(); }));
+    CHECK(b.view().ended == "the host removed you from the room");
+    CHECK(wait([&] { return !a.view().seat[seat].present; }));
+    CHECK(!host.remove(seat, shown.joined)); // (gone already)
+    CHECK(c.join(at, "kim"));
+    CHECK(wait([&] { return c.view().my_seat == seat && a.view().seat[seat].present && a.view().seat[seat].name == "kim"; }));
+    // (the others reach the new player: a link measured to it, not pings going on to the one removed)
+    CHECK(wait([&] { return a.view().links[a.view().my_seat][seat].one_way_ms >= 0; }));
+    CHECK(!host.view().started);
 }
 
 TEST_CASE("net update: versions compared as the releases' tags, the newest newer release found in GitHub's list") {

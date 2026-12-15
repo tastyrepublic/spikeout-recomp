@@ -36,7 +36,7 @@ using Clock = std::chrono::steady_clock;
 // (kUrgent: a drop's messages (kSuspect, kHave, kIdle) as datagrams too, beside the reliable ones: in internet tests a
 // player's goodbye held the others 2-5 s, those waiting behind one-board backups' pieces in the reliable channel,
 // 2026-11-07; each harmless twice)
-enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10 };
+enum Type : uint8_t { kBeacon = 1, kJoin = 2, kReliable = 3, kInput = 4, kRefuse = 5, kPunch = 6, kGoodbye = 7, kNodeData = 8, kUrgent = 9, kClosed = 10, kVoice = 11, kRemoved = 12 };
 constexpr uint8_t kNoSeat = 0xFF;
 
 // Control messages, on the reliable channel.
@@ -355,6 +355,14 @@ struct Session::Impl {
     // migration). Only its welcome, roster and start are taken.
     uint8_t host_seat = 0;
     bool room_closed = false; // (a joiner: the host left before the game started)
+    bool removed = false;     // (a joiner: the host removed it from the room before the start: room_closed too)
+    // (the host: players it removed before the start, by player id and place: a join again refused, late datagrams not
+    // taken)
+    std::deque<std::pair<uint64_t, Address>> removed_players;
+    bool was_removed(uint64_t player, const Address& a) const {
+        return std::any_of(removed_players.begin(), removed_players.end(),
+                           [&](const auto& e) { return (player && e.first == player) || e.second.same_place(a); });
+    }
     uint64_t session = 0;
     std::string game_name, my_name;
     std::string my_country; // (the lobby's two letters for this player, Session::set_country; "" none)
@@ -716,6 +724,7 @@ struct Session::Impl {
         Address to;
         std::vector<uint8_t> data;
     };
+    std::deque<Session::VoiceDatagram> voice_in; // (team voice come, for take_voice)
     std::deque<Held> held_out;
     struct HeldIn { // (what came, held until the download would have delivered it)
         Clock::time_point due;
@@ -1649,6 +1658,16 @@ struct Session::Impl {
             return;
         }
         if (sess != session || from >= kMaxSeats || from == my_seat) return;
+        if (is_host && !started && was_removed(0, d.from)) return; // (a player removed: what it still sends)
+        if (type == kRemoved) { // (the host removed us before the start: for us (our id), from the host as we know it)
+            const uint64_t who = r.u64();
+            if (r.ok() && !is_host && !started && !watch_mode && my_seat != kNoSeat && from == host_seat && who == my_player &&
+                peers[from].present && peers[from].address.same_place(d.from) && !room_closed) {
+                removed = room_closed = true;
+                log("the host removed us from the room");
+            }
+            return;
+        }
         // A spectator hears only from the room's host: the first, or one that greets it later (host migration). Not let
         // in yet: the host it asked, whatever its seat (a room whose first host has left is hosted by another seat: its
         // welcome was dropped here as not seat 1's, the spectator asked again and again, and the new host took and sent
@@ -1692,6 +1711,9 @@ struct Session::Impl {
             const uint64_t seq = r.u64();
             std::vector<uint8_t> node = r.bytes();
             if (r.ok()) cb.node(from, seq, std::move(node));
+        } else if (type == kVoice && !watch_mode) { // (team voice: Session::send_voice)
+            if (voice_in.size() >= Session::kVoiceKept) voice_in.pop_front();
+            voice_in.push_back({from, std::vector<uint8_t>(r.here(), r.here() + r.left())});
         }
     }
 
@@ -1715,6 +1737,7 @@ struct Session::Impl {
         for (uint8_t s = 0; s < seats; ++s)
             if (s != my_seat && peers[s].present && peers[s].player == player) return; // (already in: our welcome is on its way)
         if (their_build != build) return refuse("a different game or build");
+        if (was_removed(player, from)) return refuse("the host removed you from this room");
         if (watch) return on_watch_join(from, player, name, std::move(where), country);
         uint8_t seat = kNoSeat; // (a game in progress: a cabinet no player has)
         for (uint8_t s = 0; s < seats && seat == kNoSeat; ++s) // (the old host's too, once the room has moved on)
@@ -2090,6 +2113,9 @@ struct Session::Impl {
                         continue;
                     }
                     Peer& p = peers[s];
+                    // (before the start, a seat emptied or taken by someone else: nothing of the one before kept (its
+                    // address: reached, so a new player's never taken, and we went on sending to the one gone))
+                    if (!started && p.present && (!present || p.name != name)) p = Peer{};
                     if (p.dropped && !(present && cabinets[s].open)) continue;
                     if (p.dropped) p = Peer{}; // (a new player in a cabinet whose player dropped)
                     const bool was = p.present;
@@ -3654,6 +3680,30 @@ void Session::send_node(uint64_t seq, std::vector<uint8_t> node) {
             for (int k = 0; k < 2; ++k) m.send_peer(m.peers[s], w);
 }
 
+void Session::send_voice(uint8_t seat, const std::vector<uint8_t>& data) {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (m.watch_mode || m.my_seat == kNoSeat || seat >= kMaxSeats || seat == m.my_seat || data.empty()) return;
+    const auto& p = m.peers[seat];
+    if (!p.present || !p.connected || p.dropped) return;
+    Writer w = header(kVoice, m.session, m.me());
+    w.out.insert(w.out.end(), data.begin(), data.end());
+    m.send_peer(p, w);
+}
+
+std::vector<Session::VoiceDatagram> Session::take_voice() {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    std::vector<VoiceDatagram> out(std::make_move_iterator(m.voice_in.begin()), std::make_move_iterator(m.voice_in.end()));
+    m.voice_in.clear();
+    return out;
+}
+
+uint8_t Session::own_seat() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->watch_mode ? kNoSeat : impl_->my_seat;
+}
+
 bool Session::seated() const {
     std::lock_guard guard(impl_->lock);
     return !impl_->late || impl_->mine_from.has_value();
@@ -3952,7 +4002,7 @@ Session::SeatView Session::Impl::view(uint8_t s) const {
     if (s == my_seat) {
         v.state = State::me, v.name = my_name, v.country = my_country, v.status = my_status;
     } else if (p.present && !p.dropped) {
-        v.name = p.name, v.country = p.country, v.round_trip = p.rtt, v.status = p.status;
+        v.name = p.name, v.country = p.country, v.round_trip = p.rtt, v.status = p.status, v.player = p.player;
         // (a parting player's cabinet open from its last frame on (kParting) but still playing here until its goodbye)
         v.state = cab.open && !cab.until && !parting_seen[s] ? State::joining : State::playing;
         if (p.reached)
@@ -4067,6 +4117,29 @@ bool Session::hosting() const {
     const Impl& m = *impl_;
     std::lock_guard guard(m.lock);
     return m.is_host;
+}
+
+bool Session::remove(uint8_t seat, uint64_t player) {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (!m.is_host || m.started || m.leaving || seat >= m.seats || seat == m.my_seat) return false;
+    Impl::Peer& p = m.peers[seat];
+    if (!p.present || p.dropped || !player || p.player != player) return false; // (gone meanwhile, or someone else there now)
+    if (m.removed_players.size() >= 64) m.removed_players.pop_front();
+    m.removed_players.emplace_back(player, p.address);
+    Writer w = header(kRemoved, m.session, m.my_seat);
+    w.u64(player);
+    for (int i = 0; i < 3; ++i) m.send_peer(p, w); // (three times: one may be lost; the host's quiet closes its room anyway)
+    m.log(p.name + " removed by the host");
+    m.gone_from[seat] = p.candidates, m.gone_from[seat].push_back(p.address), m.gone_until[seat] = Clock::now() + std::chrono::seconds(10);
+    p = Impl::Peer{};
+    m.send_all(m.roster_message());
+    return true;
+}
+
+bool Session::removed() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->removed;
 }
 
 uint8_t Session::host_seat() const {

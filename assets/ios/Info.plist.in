@@ -62,6 +62,10 @@
 	<!-- network play: other players on this network (LAN games), asked once -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>ReSpike finds and joins network games with other players on this network.</string>
+	<!-- the microphone: team voice in a network game (asked once, when voice chat first opens it in a room or the
+	     Microphone test) -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ReSpike lets you talk to the other players in a network game.</string>
 	<!-- Bluetooth: SDL reads some controllers over it (the Steam Controller); the App Store asks every app whose code
 	     can use it for a reason (asked of the player only if such a controller is used) -->
 	<key>NSBluetoothAlwaysUsageDescription</key>

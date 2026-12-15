@@ -31,11 +31,11 @@ constexpr std::array<const char*, kActions> kActionKeys = {"coin", "start", "up"
 
 // The window's own keys (not the arcade's), the same for every player: a key each and a pad button each (issue 44).
 // The menu's are Esc (always: never lost) and Settings::pad_menu_button.
-enum class Hotkey { Save, Load, Screenshot, Count };
+enum class Hotkey { Save, Load, Screenshot, Talk, Count };
 constexpr std::size_t kHotkeys = static_cast<std::size_t>(Hotkey::Count);
-constexpr std::array<const char*, kHotkeys> kHotkeyNames = {"Save state", "Load state", "Screenshot"};
-constexpr std::array<const char*, kHotkeys> kHotkeyKeys = {"save", "load", "screenshot"};
-constexpr std::array<int, kHotkeys> kDefaultHotkeys = {SDL_SCANCODE_F9, SDL_SCANCODE_F10, SDL_SCANCODE_F12};
+constexpr std::array<const char*, kHotkeys> kHotkeyNames = {"Save state", "Load state", "Screenshot", "Push-to-talk"};
+constexpr std::array<const char*, kHotkeys> kHotkeyKeys = {"save", "load", "screenshot", "talk"};
+constexpr std::array<int, kHotkeys> kDefaultHotkeys = {SDL_SCANCODE_F9, SDL_SCANCODE_F10, SDL_SCANCODE_F12, SDL_SCANCODE_T};
 // Keys the window keeps for itself: Esc (the menu), F1 / F2 (the arcade's service and test buttons), F5-F8 (the
 // board shown, several cabinets in one window)
 constexpr bool reserved_key(int scancode) {
@@ -54,6 +54,8 @@ constexpr std::array<int, kActions> kDefaultPad = {
     pad_button(SDL_GAMEPAD_BUTTON_DPAD_LEFT), pad_button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
     pad_button(SDL_GAMEPAD_BUTTON_SOUTH),     pad_button(SDL_GAMEPAD_BUTTON_WEST),
     pad_button(SDL_GAMEPAD_BUTTON_EAST),      pad_button(SDL_GAMEPAD_BUTTON_NORTH)};
+// The hotkeys' pad buttons at first: Push-to-talk on the right stick pressed (as the DIY Game Lab fork's), the others none
+constexpr std::array<int, kHotkeys> kDefaultHotkeyPads = {0, 0, 0, pad_button(SDL_GAMEPAD_BUTTON_RIGHT_STICK)};
 constexpr bool valid_pad_input(int code) {
     return (code >= 0 && code <= SDL_GAMEPAD_BUTTON_COUNT) || (code >= kPadAxis && code < kPadAxis + SDL_GAMEPAD_AXIS_COUNT * 2);
 }
@@ -154,6 +156,11 @@ struct Settings {
     std::array<int, 5> layers_softness{0, 25, 100, 100, 100};
     // Sound, in percent: overall (0-100), and the effects and music (0-200) under it
     int volume = 100, sound_volume = 100, music_volume = 100;
+    // Team voice (tools/voice_chat.hpp, docs/voice.md): on (the others heard; the microphone opened only once Push-to-talk
+    // is first pressed), Toggle (each press switches the microphone on or off; else held to talk), the voices' volume
+    // (0-200 percent), and the echo canceller (the game's sound and the voices taken out of the microphone)
+    bool voice_chat = true, voice_toggle = false, echo_cancel = true;
+    int voice_volume = 100;
     // Network play: the name the others see (clean_name's; empty: this computer's user name)
     std::string player_name;
     // The ROM set: its zip (spikeofe.zip) or the folder of its files, in UTF-8 (empty: not chosen yet; chosen at the
@@ -175,7 +182,7 @@ struct Settings {
     int pad_menu_button = 0;
     // The hotkeys (Hotkey): their keys (SDL scancodes) and pad buttons (pad_button codes, any player's pad); 0: none
     std::array<int, kHotkeys> hotkey_keys = kDefaultHotkeys;
-    std::array<int, kHotkeys> hotkey_pads{};
+    std::array<int, kHotkeys> hotkey_pads = kDefaultHotkeyPads;
     // Which pad each player has (SDL's GUID as text; empty or not connected: the first connected not taken)
     std::array<std::string, 2> pads;
     static Settings defaults() { return {}; }
@@ -324,6 +331,10 @@ inline Settings load_settings(const std::string& path) {
     get("volume", s.volume, 0, 100);
     get("sound_volume", s.sound_volume, 0, 200);
     get("music_volume", s.music_volume, 0, 200);
+    get_bool("voice_chat", s.voice_chat);
+    get_bool("voice_toggle", s.voice_toggle);
+    get_bool("echo_cancel", s.echo_cancel);
+    get("voice_volume", s.voice_volume, 0, 200);
     for (std::size_t p = 0; p < 2; ++p)
         for (std::size_t a = 0; a < kActions; ++a)
             get(("p" + std::to_string(p + 1) + "_" + kActionKeys[a]).c_str(), s.keys[p][a], 0, SDL_SCANCODE_COUNT - 1);
@@ -401,6 +412,10 @@ inline std::string settings_text(const Settings& s) {
     o << "volume = " << s.volume << "\n";
     o << "sound_volume = " << s.sound_volume << "\n";
     o << "music_volume = " << s.music_volume << "\n";
+    o << "voice_chat = " << (s.voice_chat ? 1 : 0) << "\n";
+    o << "voice_toggle = " << (s.voice_toggle ? 1 : 0) << "\n";
+    o << "echo_cancel = " << (s.echo_cancel ? 1 : 0) << "\n";
+    o << "voice_volume = " << s.voice_volume << "\n";
     for (std::size_t p = 0; p < 2; ++p)
         for (std::size_t a = 0; a < kActions; ++a) o << "p" << p + 1 << "_" << kActionKeys[a] << " = " << s.keys[p][a] << "\n";
     for (std::size_t p = 0; p < 2; ++p) {

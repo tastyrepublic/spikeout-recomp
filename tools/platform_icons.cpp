@@ -235,6 +235,25 @@ bool eye(double x, double y) {
     return (lens(11, 7) && !lens(9, 4.8)) || std::hypot(x - 12, y - 12) <= 4;
 }
 
+// A microphone (team voice, after a player's name in the seat list: tools/voice_chat.hpp): its head a capsule (8 wide,
+// 14 tall), the holder's U round its lower half (2.4 thick), the stem and the foot; as tall as the cell's 24, so as
+// tall as the capitals beside it (the owner's choice, 2026-12-15). `off`: a stroke across it, a gap cut either side.
+double microphone(double x, double y, bool off) {
+    const auto in = [](double v, double a, double b) { return v >= a && v < b; };
+    const auto stroke_d = [&] { // (distance from the stroke's line, (3, 1) to (21, 23))
+        const double ax = 3, ay = 1, bx = 21, by = 23, len = std::hypot(bx - ax, by - ay);
+        return std::abs((by - ay) * x - (bx - ax) * y + bx * ay - by * ax) / len;
+    };
+    if (off && stroke_d() <= 1.3 && in(y, 0, 24)) return 1;
+    if (off && stroke_d() <= 2.9) return 0;
+    const bool head = in(x, 8, 16) && (in(y, 4, 10) || std::hypot(x - 12, y - 4) <= 4 || std::hypot(x - 12, y - 10) <= 4);
+    const double r = std::hypot(x - 12, y - 10);
+    const bool holder = (y >= 10 && r <= 8 && r >= 5.6) || ((in(x, 4, 6.4) || in(x, 17.6, 20)) && in(y, 8, 10));
+    const bool stem = in(x, 10.8, 13.2) && in(y, 17.5, 22);
+    const bool foot = in(x, 7, 17) && in(y, 21.6, 24);
+    return head || holder || stem || foot ? 1.0 : 0.0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -243,15 +262,17 @@ int main(int argc, char** argv) {
         return 1;
     }
     const Path apple(kApplePath), android(kAndroidPath);
-    // (in platforms.rcss's order: platform-windows, -macos, -linux, -android; then eye, the spectators' count)
+    // (in platforms.rcss's order: platform-windows, -macos, -linux, -android; then eye, the spectators' count; mic and mic-off, team voice)
     const std::function<double(double, double)> icons[] = {
         windows,
         [&](double x, double y) { return inside(apple.polys(), x, y); },
         flat_penguin,
         [&](double x, double y) { return inside(android.polys(), x, y); },
         eye,
+        [](double x, double y) { return microphone(x, y, false); },
+        [](double x, double y) { return microphone(x, y, true); },
     };
-    constexpr int kIcons = 5;
+    constexpr int kIcons = 7;
     const int w = kIcons * (kCell + 2), h = kCell + 2; // (a pixel of space round each, as flags.png's)
     std::vector<uint32_t> out(static_cast<std::size_t>(w) * h, 0);
     const double scale = (kCell - 2 * kInset) / 24.0;

@@ -56,6 +56,14 @@ struct MenuItem {
     // A button: the row drawn as a pill in the middle (an arcade link room's Start); `on` filled green.
     bool button = false;
     bool button_on = false;
+    // A two-state setting (value() "On" or "Off"): drawn as a switch, green when on (the owner's choice of the mockups,
+    // 2026-12-15); Enter, Left and Right still `change` it.
+    bool toggle = false;
+    // A level meter on the right, before the value (Sound > Microphone test): `meter()` lit segments of meter_segments,
+    // green, then yellow from meter_yellow, red from meter_red (the owner's choice of the mockups, 2026-12-15: separate
+    // segments, flat colours, the unlit ones the bars' dark track). The page is refreshed as it moves.
+    std::function<int()> meter;
+    int meter_segments = 16, meter_yellow = 10, meter_red = 13;
     // A slider on the right, before the value (the volumes): `level()` from 0 to slider_max (0: no slider), its fill
     // orange past slider_mark (100%: the arcade's level; -1 none). Left / Right still `change`; a click or a drag on it
     // `set`s the level under the pointer.
@@ -78,6 +86,10 @@ struct NetRow {
     std::string mode;     // a tag after the name: how its machine plays ("1 BOARD · RB"; "": none)
     int rollbacks = -1;   // a pill after it: times gone back for its inputs lately, coloured by how many (-1: none)
     int progress = -1;    // a small bar after the status (a player joining: RECEIVING, CATCHING UP), 0-100 (-1: none)
+    // Team voice: a microphone after the name, as tall as its capitals (the owner's choices, 2026-12-15): -1 none (no
+    // voice there), 0 off (grey, crossed), 1 on and silent (white), 2 talking (green)
+    int mic = -1;
+    bool talking = false; // (our own row: a green TALKING badge first under it while we talk)
 };
 
 // The pills above the seats: the input delay (frames; -1: not shown), chosen by Auto or set.
@@ -102,7 +114,8 @@ struct CodeInput {
     std::size_t min_length = 6;  // for the done key (a name: 1)
     std::string done_label = "JOIN";
     std::string text;     // so far
-    int key = 0;          // the on-screen key selected: the letters, then Delete, the done key
+    int key = 0;          // the on-screen key selected: the letters, then Delete, the done key, Back
+    bool arrows = false;  // (the arrows used since typing last: Enter presses the key chosen, not the done key)
     std::function<void(const std::string&)> done; // the done key (Enter, Start), the text long enough
 };
 
@@ -203,6 +216,7 @@ public:
     void replace(MenuPage page); // the top page made again (its items changed), the same row selected where it can be
     const std::string& top_name() const { static const std::string none; return stack_.empty() ? none : stack_.back().name; }
     std::size_t depth() const { return stack_.size(); } // pages open (0: closed)
+    bool press(const std::string& label); // (tests: the top page's row whose label starts so, pressed)
     void refresh();           // the values again (changed from outside)
     // Waits for a key or pad button: on_event sees each input event until it
     // returns true. Esc cancels. The prompt shows under the items meanwhile.

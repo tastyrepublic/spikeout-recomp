@@ -120,7 +120,7 @@ target_link_libraries(m3runtime PUBLIC ppc PRIVATE moira minimp3 spikeout_warnin
 # tools/make-release.ps1 checks); any other build ends in -dev and never checks.
 set(SPIKEOUT_VERSION "${PROJECT_VERSION}-dev" CACHE STRING "This build's version (a release: its tag without the v)")
 set(SPIKEOUT_RELEASES_URL "https://api.github.com/repos/tastyrepublic/spikeout-recomp/releases?per_page=30" CACHE STRING "The releases checked for a newer version (GitHub's API)")
-add_library(m3net src/net/udp.cpp src/net/session.cpp src/net/direct.cpp src/net/stun.cpp src/net/digest.cpp src/net/compress.cpp src/net/update_versions.cpp)
+add_library(m3net src/net/udp.cpp src/net/session.cpp src/net/direct.cpp src/net/voice_link.cpp src/net/stun.cpp src/net/digest.cpp src/net/compress.cpp src/net/update_versions.cpp)
 target_include_directories(m3net PUBLIC src)
 target_compile_definitions(m3net PUBLIC SPIKEOUT_VERSION="${SPIKEOUT_VERSION}")
 target_link_libraries(m3net PRIVATE spikeout_warnings)
@@ -163,6 +163,47 @@ target_link_libraries(m3net PUBLIC monocypher)
 if(WIN32)
     target_link_libraries(m3net PUBLIC bcrypt) # (BCryptGenRandom: the lock's random bytes)
 endif()
+
+# Team voice (src/voice: docs/voice.md). Opus 1.5.2 (BSD-3-Clause, Xiph.Org and others) codes the voice; SpeexDSP
+# 1.2.1's echo canceller and preprocessor (BSD-3-Clause, Jean-Marc Valin and others) take the game's own sound and the
+# other players' voices out of the microphone. Both downloaded from their tags, built here.
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(opus
+    GIT_REPOSITORY https://github.com/xiph/opus.git
+    GIT_TAG v1.5.2
+    GIT_SHALLOW TRUE
+    SYSTEM)
+FetchContent_MakeAvailable(opus)
+FetchContent_Declare(speexdsp
+    GIT_REPOSITORY https://github.com/xiph/speexdsp.git
+    GIT_TAG SpeexDSP-1.2.1
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR no-cmake-here) # (autotools only: its sources built below)
+FetchContent_MakeAvailable(speexdsp)
+set(speexdsp_dir ${speexdsp_SOURCE_DIR}/libspeexdsp)
+add_library(speexdsp STATIC ${speexdsp_dir}/mdf.c ${speexdsp_dir}/preprocess.c ${speexdsp_dir}/fftwrap.c
+    ${speexdsp_dir}/kiss_fft.c ${speexdsp_dir}/kiss_fftr.c ${speexdsp_dir}/filterbank.c)
+file(WRITE ${CMAKE_BINARY_DIR}/speexdsp/speex/speexdsp_config_types.h
+    "#ifndef SPEEXDSP_CONFIG_TYPES_H\n#define SPEEXDSP_CONFIG_TYPES_H\n#include <stdint.h>\n"
+    "typedef int16_t spx_int16_t;\ntypedef uint16_t spx_uint16_t;\ntypedef int32_t spx_int32_t;\ntypedef uint32_t spx_uint32_t;\n#endif\n")
+target_include_directories(speexdsp SYSTEM PUBLIC ${speexdsp_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/speexdsp)
+target_compile_definitions(speexdsp PRIVATE FLOATING_POINT USE_KISS_FFT EXPORT=)
+if(MSVC)
+    target_compile_options(speexdsp PRIVATE /w)
+else()
+    target_compile_options(speexdsp PRIVATE -w)
+    target_link_libraries(speexdsp PRIVATE m)
+endif()
+add_library(m3voice src/voice/voice_engine.cpp)
+target_include_directories(m3voice PUBLIC src)
+target_link_libraries(m3voice PUBLIC Opus::opus speexdsp PRIVATE spikeout_warnings)
+# (its measures on recordings: error correction on and off, the echo canceller; docs/voice.md)
+add_executable(voice_quality tools/voice_quality.cpp)
+target_link_libraries(voice_quality PRIVATE m3voice spikeout_warnings)
 
 # The internet lobby's client (src/net/lobby.cpp): a WebSocket over TLS to
 # the lobby Worker (lobby/), through libcurl (curl license): the system's if
@@ -679,7 +720,7 @@ if(SPIKEOUT_ROM_DIR)
     # through the GPU.
     if(SPIKEOUT_FRONTEND)
         add_executable(spikeout tools/spikeout.cpp)
-        target_link_libraries(spikeout PRIVATE game_ram boot_rom m3net m3install SDL3::SDL3 spikeout_warnings)
+        target_link_libraries(spikeout PRIVATE game_ram boot_rom m3net m3install m3voice SDL3::SDL3 spikeout_warnings)
         spikeout_window_app(spikeout)
         if(SPIKEOUT_GPU)
             target_link_libraries(spikeout PRIVATE m3gpu m3ui)
@@ -750,7 +791,7 @@ if(SPIKEOUT_INTERP)
             add_executable(spikeout-interp tools/spikeout.cpp)
             spikeout_window_app(spikeout-interp)
         endif()
-        target_link_libraries(spikeout-interp PRIVATE spikeout_interp m3net m3install m3gpu m3ui SDL3::SDL3 spikeout_warnings)
+        target_link_libraries(spikeout-interp PRIVATE spikeout_interp m3net m3install m3voice m3gpu m3ui SDL3::SDL3 spikeout_warnings)
         target_link_libraries(spikeout-interp PRIVATE app_icon)
         target_compile_definitions(spikeout-interp PRIVATE SPIKEOUT_INTERP SPIKEOUT_GPU)
     endif()
@@ -819,7 +860,7 @@ if(SPIKEOUT_LLVM_JIT)
     # game" screen on its first start, from the ROM set chosen in the window.
     if(SPIKEOUT_FRONTEND)
         add_executable(spikeout-jit tools/spikeout.cpp)
-        target_link_libraries(spikeout-jit PRIVATE spikeout_jit m3net m3install SDL3::SDL3 spikeout_warnings)
+        target_link_libraries(spikeout-jit PRIVATE spikeout_jit m3net m3install m3voice SDL3::SDL3 spikeout_warnings)
         spikeout_window_app(spikeout-jit)
         target_compile_definitions(spikeout-jit PRIVATE SPIKEOUT_JIT)
         if(SPIKEOUT_GPU)
@@ -838,13 +879,15 @@ if(SPIKEOUT_BUILD_TESTS)
         tests/test_analysis.cpp
         tests/test_devices.cpp
         tests/test_net.cpp
+        tests/test_voice_link.cpp
+        tests/test_voice_engine.cpp
         tests/test_snapshots.cpp
         tests/test_state_load.cpp
         tests/test_delay.cpp
         tests/test_rollback_end.cpp
         tests/test_install.cpp
         tests/test_reports.cpp)
-    target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install spikeout_warnings)
+    target_link_libraries(spikeout_tests PRIVATE analysis m3runtime m3net m3install m3voice spikeout_warnings)
     if(SPIKEOUT_GPU)
         target_sources(spikeout_tests PRIVATE tests/test_gpu.cpp)
         target_link_libraries(spikeout_tests PRIVATE m3gpu)

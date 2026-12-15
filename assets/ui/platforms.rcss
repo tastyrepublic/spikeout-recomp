@@ -8,4 +8,6 @@
 	platform-linux: 77px 1px 36px 36px;
 	platform-android: 115px 1px 36px 36px;
 	eye: 153px 1px 36px 36px;
+	mic: 191px 1px 36px 36px;
+	mic-off: 229px 1px 36px 36px;
 }
