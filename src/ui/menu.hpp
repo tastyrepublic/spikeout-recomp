@@ -279,7 +279,7 @@ private:
     bool mouse_moved_ = false;      // the mouse moved since the last key or button (a code page: it selects)
     // A finger on a touch screen: down, dragged past a tap (scrolling the page), where it was and where it went down
     // (in points).
-    bool touch_down_ = false, touch_dragging_ = false;
+    bool touch_down_ = false, touch_dragging_ = false, touch_slider_ = false; // (touch_slider_: the finger went down on a slider)
     bool press_touch_ = false; // (the last press a finger's: a value row's click by where on the value, not "up")
     float touch_y_ = 0, touch_start_y_ = 0;
     // A press held (a finger or the left button): what would make the rows again waits until it's let go (released()).

@@ -144,7 +144,8 @@ struct MenuListener : Rml::EventListener {
         while (e && !e->IsClassSet("row")) e = e->GetParentNode();
         if (!e || e->IsClassSet("info")) return;
         const int i = std::atoi(e->GetId().c_str() + 1);
-        const bool held = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
+        // (a finger held on a slider too: SDL's mouse made from a touch needn't keep the button's state)
+        const bool held = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0 || menu->touch_slider_;
         if (ev.GetId() == Rml::EventId::Mousemove && !(slider && held)) return; // (only a drag on a slider)
         // (a row made again under a still pointer, four times a second in a network game: the keys' or the pad's choice kept)
         if (ev.GetId() == Rml::EventId::Mouseover && !menu->mouse_moved_) return;
@@ -166,6 +167,8 @@ struct MenuListener : Rml::EventListener {
         if (ev.GetId() == Rml::EventId::Click) {
             const Rml::Element* t = ev.GetTargetElement();
             if (it.activate) menu->activate();
+            else if (it.toggle && it.change && menu->press_touch_)
+                menu->click_change(+1); // (a switch, which has no value's halves: a finger's tap on its row turns it over: the owner's iPad, 2026-12-16)
             else if (it.change && menu->press_touch_) {
                 // (a finger: the value's left half down, its right half up; the rest of the row only picks it. A tap on
                 // the row was "up" as a mouse's click is, wherever it was: the owner's iPad, 2026-12-08)
@@ -286,7 +289,9 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         "<rml><head><style>" + std::string(assets::flags_rcss.text()) + std::string(assets::platforms_rcss.text()) +
         // (no pointer: it covers the window, over the menu too, and shown each time a network game's seats were set it took
         // every touch and click from the menu: the owner's iPad, 2026-12-11)
-        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; } "
+        // (z-index: always over the menu. Without one RmlUi pulls a page to the front as it takes the focus, and a tap on
+        // the menu put its see-through background over the frame rate, dimmed: the owner's iPad, 2026-12-16)
+        "body { width: 100%; height: 100%; font-family: \"Barlow Condensed\"; font-weight: 600; pointer-events: none; z-index: 10; } "
         "#corner { position: absolute; right: 16dp; top: 10dp; } "
         "#fps { display: block; text-align: right; font-size: 26dp; color: #ffd34a; font-effect: outline(2dp #000000); } "
         "#net { position: absolute; right: 16dp; top: 35%; } " // (the seats down at the side, a little above the middle: the owner's choice)
@@ -462,7 +467,7 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
     const bool shown = !discs.empty();
     if (shown != touch_shown_) {
         touch_shown_ = shown;
-        if (shown) impl_->touch->Show();
+        if (shown) impl_->touch->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
         else impl_->touch->Hide();
         impl_->touch->PushToBack(); // (under the menu and the corner's)
     }
@@ -583,7 +588,8 @@ void Menu::to_page(SDL_WindowID window, float& x, float& y) const {
 
 void Menu::show_corner() {
     if (!impl_->fps) return;
-    if (fps_shown_ || net_shown_ || loading_shown_ || banner_shown_ || cover_shown_) impl_->fps->Show();
+    if (fps_shown_ || net_shown_ || loading_shown_ || banner_shown_ || cover_shown_)
+        impl_->fps->Show(Rml::ModalFlag::None, Rml::FocusFlag::None); // (the focus left with the menu)
     else impl_->fps->Hide();
 }
 
@@ -1472,6 +1478,12 @@ bool Menu::handle_event(const SDL_Event& e) {
         to_page(e.motion.windowID, x, y);
         // A finger dragged on a touch screen (SDL's mouse made from it) scrolls a long page, as a phone's list; once
         // it has moved, lifting it is no tap.
+        // A finger that went down on a slider drags its level, as the mouse does, and doesn't scroll (the owner's iPad,
+        // 2026-12-16).
+        if (e.motion.which == SDL_TOUCH_MOUSEID && touch_down_ && touch_slider_) {
+            impl_->ctx->ProcessMouseMove(static_cast<int>(x), static_cast<int>(y), 0);
+            return true;
+        }
         if (e.motion.which == SDL_TOUCH_MOUSEID && touch_down_) {
             const float dy = y - touch_y_;
             touch_y_ = y;
@@ -1492,6 +1504,12 @@ bool Menu::handle_event(const SDL_Event& e) {
             to_page(e.button.windowID, x, y);
             touch_down_ = true, touch_dragging_ = false, touch_y_ = touch_start_y_ = y;
             impl_->ctx->ProcessMouseMove(static_cast<int>(x), static_cast<int>(y), 0);
+            touch_slider_ = false;
+            for (Rml::Element* h = impl_->ctx->GetHoverElement(); h; h = h->GetParentNode())
+                if (h->IsClassSet("slider")) {
+                    touch_slider_ = true;
+                    break;
+                }
         }
         if (e.button.button == SDL_BUTTON_LEFT) {
             pressed_ = true, pressed_at_ = SDL_GetTicks();
@@ -1502,6 +1520,7 @@ bool Menu::handle_event(const SDL_Event& e) {
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (e.button.which == SDL_TOUCH_MOUSEID && touch_down_) {
             touch_down_ = false;
+            touch_slider_ = false;
             if (touch_dragging_) impl_->ctx->ProcessMouseMove(-1, -1, 0); // (a drag, not a tap: released off every row)
         }
         if (e.button.button == SDL_BUTTON_LEFT) {
