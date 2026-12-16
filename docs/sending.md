@@ -303,6 +303,28 @@ wifi-bunch 7 of 8 with the new rule, 6 of 8 with the old; rate-drop 7 of 8 new, 
 drain when the line falls, not the new rule). g42o (4 players, with docs/netplay.md's aside fix): the longest gap on
 any PC 0.25-0.38 s in 3 of 3 runs.
 
+## A way gone dead (2026-12-12, issue 52)
+
+The pace took "no measure lately" for "no queue": on a way gone dead in a game (a player's direct link, the room going on
+through the others) its line climbed 3% a round to the most, and what waited was sent again and again at 2-7 MB/s for
+minutes (three rooms' reports on 0.2.1; here 1.4 MB/s with one 200 KB backup waiting). The pace before 2026-12-05 fell to
+its least there. Now (`LinePace::update`, `Impl::pace`):
+- no growth, in the start or the climb, without a measure from the last 250 ms (but before a channel's first measure,
+  as before: held there too, a board to a player 250 ms away took 2.4 s, not 2.1);
+- pieces sent and none acknowledged for 1 s (four round trips on a far line): 16 KB/s, the oldest first, enough to find
+  the way back; at the first acknowledgement the speed last measured. The log file says both moments; the room page only a
+  way dead for 5 s ("Trouble reaching NAME: still trying", then "Reaching NAME again"), not someone leaving.
+"None acknowledged" counts the oldest piece, or any no smaller: small control messages getting through where big datagrams
+don't say nothing for a transfer. Tried first: the oldest piece alone. On lines losing 40%, or bursts of 40, it was lost four
+times running now and then, and the pace fell though others got through (8-20% slower).
+
+Not touched: the buttons (their own datagrams, never paced), the three datagrams of a drop's messages, spectators' channels
+(their own rule, which halves), the direct room (`direct.cpp`), the 3 s drop. No protocol change: only how fast one side sends.
+The dead way itself stays dead (no other route tried): a step of its own.
+
+The bench: a line's `cut=SEAT@FROM-TO` (nothing sent straight to that seat arrives) and `mtu=BYTES@FROM`, netbench's
+`--sent`, `--sent-most`, `--back`; the matrix's dead-pair, dead-out, dead-acks, dead-big and cut-short; unit tests "net pace".
+
 ## Order of work
 
 1. The line model and the bench (real time); today's sending measured through the matrix. DONE (above).

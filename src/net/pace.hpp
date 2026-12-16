@@ -30,6 +30,9 @@
 //   as the least delay at once (not after the 10 s), the start again from a careful speed (restart).
 // - a send begun after a rest, this machine's others having grown meanwhile (`others`): the speed known before the rest
 //   isn't all free any more: from it less what they took since (a quarter at least), the start again under half (resume).
+// - nothing coming back: never faster without a fresh measure (no news read as "no queue", and the pace climbed to its
+//   most on a way gone dead: issue 52), and once pieces sent have had no answer at all for a second (four round trips
+//   on a far line), kLeast only, enough to find the way back; at its first answer the speed last measured (unanswered).
 #pragma once
 
 #include <algorithm>
@@ -55,6 +58,7 @@ public:
     static constexpr double kStartShared = 1.2; // (a round's growth in a start beside others: resume)
     static constexpr double kShare = 0.6; // (of the line's known speed: arriving faster than that, it is the line's)
     static constexpr double kRestartLeast = 256e3, kRestartMost = 500e3; // (bytes a second: the start again after a delay's jump)
+    static constexpr int kStuckMs = 1000, kStuckRounds = 4; // (no answer this long, or four round trips: stuck)
 
     LinePace() = default;
     LinePace(double start, double most) : rate_(start), most_(most) {}
@@ -96,14 +100,23 @@ public:
     void on_rtt(int ms) {
         if (ms > 0) rtt_ms_ = ms;
     }
+    // Before each turn: whether pieces sent wait for their acknowledgement, none come since the last turn. (Its own call,
+    // not update's: a bool there beside `others`, a double, is taken for the other with no word from the compiler.)
+    void unanswered(bool none) { unanswered_ = none; }
     // Each turn: `wanted` (more waited to go than the pace let out since the last turn); `others`: what this machine's
     // other channels with something to send are paced at together (bytes a second; the same uplink carries them).
     void update(Clock::time_point now, bool wanted, double others = 0) {
         if (phase_at_ == Clock::time_point{}) round_at_ = phase_at_ = now;
         if (wanted && idle_ && others > others_then_ && !old_jump_) resume(others - others_then_, now);
+        if (!unanswered_ || answered_at_ == Clock::time_point{}) answered_at_ = now;
+        unanswered_ = false; // (said again before each turn)
+        stuck_ = now - answered_at_ >= std::chrono::milliseconds(std::max(kStuckMs, kStuckRounds * rtt_ms_));
         wanted_ = wanted_ || wanted;
         if (wanted) wanted_at_ = now, others_then_ = others;
         const bool fresh = delay_at_ != Clock::time_point{} && now - delay_at_ < std::chrono::milliseconds(250);
+        // (growth needs a fresh measure, but for a channel's first moments, before any has come: held back there too, a far
+        // player's (250 ms) transfers began a round trip's growth lower, 2.4 s for a board in place of 2.1)
+        const bool may_grow = !stuck_ && (fresh || delay_at_ == Clock::time_point{});
         const auto round = std::chrono::milliseconds(std::max(20, rtt_ms_));
         // (the line's own noise taken off: a jittery line delivering in order (Wi-Fi, mobile) holds each datagram behind
         // a late one, which reads as a queue that no pace drains: the pace stayed under the line, each drain taking its own
@@ -134,7 +147,7 @@ public:
             if (line_ > 0 && (raw >= kQueueStart || short_rounds_ >= 2)) {
                 enter(Phase::drain, now);
                 if (measured && telling()) line_ = arriving_;
-            } else if (round_over && wanted_round_)
+            } else if (round_over && wanted_round_ && may_grow)
                 rate_ = std::min(most_, rate_ * (shared_ ? kStartShared : 1.5));
             break;
         case Phase::drain:
@@ -165,7 +178,7 @@ public:
             if (q > kQueueHigh || flooded) {
                 enter(Phase::drain, now);
                 if (measured && trusted() && telling()) line_ = std::min(line_, arriving_);
-            } else if (round_over && wanted_round_ && q < (noise_ > 0 ? kQueueHigh : kQueueEmpty)) {
+            } else if (round_over && wanted_round_ && may_grow && q < (noise_ > 0 ? kQueueHigh : kQueueEmpty)) {
                 // (more to send, no queue for a round: the line may carry more; 3% a round. On a noisy line, no queue past
                 // its noise, and a little more each four rounds running, a quarter at most: its start stopped at the
                 // noise, far under the line, which is reached in a second or so, not in six)
@@ -182,13 +195,15 @@ public:
             if (phase_ == Phase::drain && unsure_) rate_ = std::min(rate_, restart_rate());
         }
     }
-    double rate() const { return rate_; }
+    double rate() const { return stuck_ ? std::min(rate_, kLeast) : rate_; }
+    bool stuck() const { return stuck_; }
     // (something waited to go within the last two round trips, 300 ms at least)
     bool busy() const { return !idle_; }
     double line() const { return line_; }
     double queue_ms() const { return queue_ms_; }
     double noise_ms() const { return noise_; }
     const char* phase() const {
+        if (stuck_) return "no answer";
         switch (phase_) {
         case Phase::start: return "start";
         case Phase::drain: return "drain";
@@ -290,6 +305,8 @@ private:
     bool shared_ = false;   // (this start is beside others' sending: resume)
     bool old_jump_ = false;
     double others_then_ = 0; // (update's `others` as this channel last had something waiting: what the line was shared with)
+    bool stuck_ = false, unanswered_ = false;
+    Clock::time_point answered_at_{};
 
     int short_rounds_ = 0;
     Clock::time_point phase_at_{}, round_at_{}, delay_at_{}, arriving_at_{}, wanted_at_{};

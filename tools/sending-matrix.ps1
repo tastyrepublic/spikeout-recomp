@@ -42,6 +42,14 @@ $cases = [ordered]@{
     # meets the plain limits there (the old: boards 1.4-2.2 s, backups 3-4 times; the new: 1.8-4.6 s, 3-7 times, buttons
     # half as late), so these two only check that nothing stands still)
     'wifi-burst'   = @('--backup-slack', '10', '--board-slack', '8', '--line', 'all:out=20', '--line', '2:up=8000,jitter=30,spike=200@5,loss=2', '--backups', '2:100', '--board', '2:1600@4')
+    # (a way gone dead in a game, the room going on through another seat (issue 52: 2-7 MB/s sent at it for minutes): both
+    # ways, one way, its acknowledgements alone lost, and big datagrams alone lost. What's sent must fall (the rest is the
+    # buttons, sent again and again), and the transfers be back within a second of the way; and cuts too short to be one)
+    'dead-pair'    = @('--only-sent', '--seconds', '20', '--seats', '3', '--line', 'all:out=20', '--line', '2:cut=3@6-14', '--line', '3:cut=2@6-14', '--backups', '2:200', '--sent-most', '600@8-13', '--back', '2@14:1000')
+    'dead-out'     = @('--only-sent', '--seconds', '20', '--seats', '3', '--line', 'all:out=20', '--line', '2:cut=3@6-14', '--backups', '2:200', '--sent-most', '600@8-13', '--back', '2@14:1000')
+    'dead-acks'    = @('--only-sent', '--seconds', '20', '--seats', '3', '--line', 'all:out=20', '--line', '3:cut=2@6-14', '--backups', '2:200', '--sent-most', '600@8-13', '--back', '2@14:1000')
+    'dead-big'     = @('--only-sent', '--seconds', '14', '--line', 'all:out=20', '--line', '2:mtu=700@6', '--backups', '2:200', '--sent-most', '300@8-13')
+    'cut-short'    = @('--only-sent', '--seconds', '14', '--line', 'all:out=20', '--line', '2:cut=1@5-5.4;1@9-9.9', '--backups', '2:200', '--back', '2@5.4:500', '--back', '2@9.9:500')
     'far-mobile'   = @('--backup-slack', '10', '--board-slack', '8', '--line', 'all:out=20', '--line', '2:out=60,in=60,up=4000,jitter=40,loss=1', '--backups', '2:200', '--board', '2:1600@4')
 }
 

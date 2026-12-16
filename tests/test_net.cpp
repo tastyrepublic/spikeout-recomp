@@ -189,6 +189,72 @@ TEST_CASE("net stun: a binding request, and an answer's address read back") {
     CHECK(!parse_address("10.1.2:47000"));
 }
 
+namespace {
+// A pace on a made-up line, a turn a millisecond: pieces of 1200 bytes sent as its rate lets them, each answered
+// `rtt` ms later while `alive`.
+struct PaceBench {
+    net::LinePace pace{256e3, 16e6};
+    net::LinePace::Clock::time_point now{std::chrono::seconds(1000)};
+    uint32_t us = 0;
+    double tokens = 0;
+    int rtt = 40;
+    bool unanswered = false; // (the oldest piece without its answer)
+    std::deque<std::pair<uint32_t, uint32_t>> going; // (when its answer comes, its stamp)
+    double sent = 0;
+    void run(int ms, bool alive) {
+        pace.on_rtt(rtt);
+        for (int i = 0; i < ms; ++i) {
+            now += std::chrono::milliseconds(1), us += 1000;
+            bool answered = false;
+            while (alive && !going.empty() && going.front().first <= us) {
+                pace.on_echo(going.front().second, going.front().second + static_cast<uint32_t>(rtt) * 500, now);
+                going.pop_front(), answered = true;
+            }
+            pace.unanswered(unanswered && !answered);
+            pace.update(now, true);
+            tokens = std::min(tokens + pace.rate() / 1000, std::max(2400.0, pace.rate() * 0.003));
+            for (; tokens >= 1200; tokens -= 1200) {
+                pace.on_sent(us, 1200), sent += 1200, unanswered = true;
+                if (alive) going.push_back({us + static_cast<uint32_t>(rtt) * 1000, us});
+            }
+        }
+    }
+};
+} // namespace
+
+TEST_CASE("net pace: nothing acknowledged, it never speeds up, then only a trickle; at the first answer as before") {
+    PaceBench b;
+    b.run(5000, true);
+    const double healthy = b.pace.rate();
+    CHECK(healthy > 256e3);
+    CHECK(!b.pace.stuck());
+    b.going.clear();
+    for (int i = 0; i < 9; ++i) { // (a short cut: no faster (the measures before it good for 250 ms more), not yet held)
+        b.run(100, false);
+        CHECK(b.pace.rate() <= healthy * 1.3);
+        CHECK(!b.pace.stuck());
+    }
+    b.run(200, false);
+    CHECK(b.pace.stuck());
+    b.sent = 0;
+    b.run(60000, false); // (a minute dead: 14 MB/s before, issue 52)
+    CHECK(b.sent <= 61 * net::LinePace::kLeast);
+    CHECK(b.sent >= 59 * net::LinePace::kLeast * 0.9); // (and still trying)
+    b.run(200, true);
+    CHECK(!b.pace.stuck());
+    CHECK(b.pace.rate() >= healthy * 0.7);
+}
+
+TEST_CASE("net pace: a far player's answers, 400 ms away, never taken for none") {
+    PaceBench b;
+    b.rtt = 400;
+    for (int i = 0; i < 100; ++i) {
+        b.run(100, true);
+        CHECK(!b.pace.stuck());
+    }
+    CHECK(b.pace.rate() > 256e3);
+}
+
 TEST_CASE("net session: a host alone, a player joining the game in progress and taking the empty cabinet") {
     Seen host_seen, guest_seen;
     std::atomic<bool> wanted{false};

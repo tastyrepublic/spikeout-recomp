@@ -199,6 +199,13 @@ $cases = [ordered]@{
     # --- a joiner reaching its cabinet's frame ahead of the room (the others' inputs reach it 60 ms late, its own go out at
     # once): its first frames of play run on guesses (g10e/g21e's made packets at the seat's frame, 2026-11-29/30)
     'g32' = @{ m = @((M 'host' 0), (M 'p2' 4), (M 'p3' 20 -Env @{ SPIKEOUT_TEST_LATENCY_IN = '60' })) }
+    # --- two players' straight way to each other dead for 40 s in play (issue 52), the host still hearing both: their
+    # inputs go around through the host; the pieces waiting for each other held to a trickle, then sent as before
+    # (a line's cut=: src/net/test_line.hpp, seconds from each machine's own start; about frames 4,000-6,300)
+    # (every board only: on one board the two need each other's states too, which a dead way can't carry: a 3 s pause at a
+    # coin there, with or without the pace's fix, until another way is tried)
+    'g43e' = @{ want = @{ p2 = 'Reaching .+ again'; p3 = 'Reaching .+ again' };
+               m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_LINE = 'cut=3@66-106' }), (M 'p3' 20 -Env @{ SPIKEOUT_TEST_LINE = 'cut=2@50-90' })) }
     # --- before the start (no --net-start-alone: the host waits for its seats)
     'g4'  = @{ wait = $true; seats = 3; m = @((M 'host' 0), (M 'p2' 3), (M 'p3' 5 -Kill 8 -Leaves), (M 'p4' 12)) }  # a joiner gone from the lobby
     'g8'  = @{ wait = $true; seats = 3; ends = $true; m = @((M 'host' 0 -Kill 8 -Leaves), (M 'p2' 3), (M 'p3' 5)) } # the host gone before the start: the room closes, nobody hangs

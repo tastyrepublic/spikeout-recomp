@@ -251,19 +251,24 @@ struct Reliable {
         while (!out.empty() && static_cast<int32_t>(out.front().seq - ack) < 0) {
             if (out.front().ever_sent && !out.front().sacked) delivered += out.front().data.size() + 32;
             if (out.front().ever_sent) newest_had = std::max(newest_had, out.front().sent);
-            out.pop_front();
+            out.pop_front(), ++answers;
         }
         if (sack == Sack{}) return;
         for (Fragment& f : out) {
             const int32_t d = static_cast<int32_t>(f.seq - ack) - 1;
             if (d < 0) continue;
             if (d >= static_cast<int32_t>(kWindowMost)) break;
-            if (!f.sacked && sack[static_cast<std::size_t>(d) / 64] >> (d % 64) & 1)
+            if (!f.sacked && sack[static_cast<std::size_t>(d) / 64] >> (d % 64) & 1) {
                 f.sacked = true, delivered += f.data.size() + 32, newest_had = std::max(newest_had, f.sent);
+                if (f.data.size() >= out.front().data.size()) ++answers;
+            }
         }
     }
     // Bytes the receiver has said it has, in all (the pace's measure of what the line carries: Impl::pace).
     uint64_t delivered = 0;
+    // Pieces acknowledged that show the way still carries what waits (Impl::pace): the oldest, or one no smaller than it
+    // (small ones getting through where big ones don't say nothing for a transfer).
+    uint64_t answers = 0;
     // (the latest sending of a piece the receiver has said it has: one sent before it and not had is lost, the line
     // delivering in order; sent again at once, not after the resend time: pump_reliable)
     Clock::time_point newest_had{};
@@ -455,6 +460,9 @@ struct Session::Impl {
         // Its reliable channel paced (a joiner's every-board state: MBs a relay or a slow line drops in a burst):
         // the rate grows a quarter each second nothing was sent again, halves when pieces had to be.
         Cap pace;
+        uint64_t answers_seen = 0;   // (its channel's Reliable::answers at the pace's last turn)
+        Clock::time_point stuck_at{}; // (its pace stuck since: LinePace::stuck)
+        bool stuck_told = false;      // (and the player told so)
         uint64_t delivered_seen = 0; // (its channel's Reliable::delivered at the pace's last turn)
         unsigned resent = 0, sent = 0; // (pieces this second)
         // (the host: every board's state on its way to it, its pieces' sequence numbers [state_first, state_end))
@@ -719,6 +727,18 @@ struct Session::Impl {
         test_line = l;
         line_up = LineSim(LineSim::up(l), epoch, 12345), line_down = LineSim(LineSim::down(l), epoch, 54321);
     }
+    // (the way to this address simulated dead now: TestLine::cuts, mtu)
+    bool cut_off(const Address& to, std::size_t bytes, Clock::time_point now) const {
+        if (test_line.cuts.empty() && test_line.mtu <= 0) return false;
+        const double t = std::chrono::duration<double>(now - epoch).count();
+        if (test_line.mtu > 0 && t >= test_line.mtu_from && static_cast<double>(bytes) > test_line.mtu) return true;
+        for (const TestLine::Cut& c : test_line.cuts) {
+            if (t < c.from || t >= c.to) continue;
+            if (c.seat < 0) return true;
+            if (c.seat < int{kMaxSeats} && peers[static_cast<std::size_t>(c.seat)].present && peers[static_cast<std::size_t>(c.seat)].address.same_place(to)) return true;
+        }
+        return false;
+    }
     struct Held {
         Clock::time_point due;
         Address to;
@@ -789,6 +809,7 @@ struct Session::Impl {
             const double t = std::chrono::duration<double>(now - epoch).count();
             if (t >= silent.first && t < silent.first + silent.second / 1000) return;
         }
+        if (cut_off(to, data.size(), now)) return; // (tests: that way dead, TestLine::cuts)
         if (line_up.any()) { // (tests: the simulated upload and way, src/net/test_line.hpp)
             const auto due = line_up.pass(data.size(), now);
             if (!due) return; // (dropped by the full queue, or lost)
@@ -994,6 +1015,7 @@ struct Session::Impl {
         return old;
     }
     static constexpr double kLineStart = 256e3;
+    static constexpr std::chrono::milliseconds kTellStuck{4000}; // (past the 3 s a vanished player is let go in)
     void pace(Peer& p, Clock::time_point now) {
         Cap& c = p.pace;
         if (!old_pace()) {
@@ -1005,10 +1027,27 @@ struct Session::Impl {
                 p.line.set_old_jump(old_jump);
             }
             p.line.on_rtt(p.rtt);
+            // (a dead way's channel counts at its trickle (rate: stuck), not at the line it had: the others' sends after a
+            // rest aren't cut for a channel getting nothing through)
             double others = 0; // (this machine's other channels sending now, or a moment ago (between two sends): the same uplink)
             for (const Peer& o : peers)
                 if (&o != &p && o.present && o.line_set && (o.line.busy() || !o.rel.out.empty())) others += o.line.rate();
+            p.line.unanswered(!p.rel.out.empty() && p.rel.out.front().ever_sent && p.rel.answers == p.answers_seen);
+            p.answers_seen = p.rel.answers;
+            const bool was_stuck = p.line.stuck();
             p.line.update(now, c.held, others);
+            if (p.line.stuck() != was_stuck)
+                detail("seat " + std::to_string(&p - peers.data() + 1) + (was_stuck ? " acknowledges again: sending as before ("
+                                                                               : " acknowledges nothing: sending held to a trickle (") +
+                    std::to_string(p.rel.out.size()) + " pieces waiting)");
+            // (the player told on the room page, in plain words, only of a way that stays dead: someone leaving or
+            // vanishing is stuck a moment too, and has a message of its own)
+            if (p.line.stuck() != was_stuck) p.stuck_at = now;
+            if (p.line.stuck() != p.stuck_told && (p.stuck_told || now - p.stuck_at >= kTellStuck)) {
+                p.stuck_told = p.line.stuck();
+                const std::string who = p.name.empty() ? "seat " + std::to_string(&p - peers.data() + 1) : p.name;
+                log(p.stuck_told ? "Trouble reaching " + who + ": still trying" : "Reaching " + who + " again");
+            }
             c.held = false, c.rate = p.line.rate();
             static const bool pace_log = std::getenv("SPIKEOUT_PACE_LOG") != nullptr; // (tests: each second's pace)
             if (pace_log && now - c.changed >= std::chrono::milliseconds(std::getenv("SPIKEOUT_PACE_LOG")[0] == '2' ? 200 : 1000) && (p.sent || p.resent || !p.rel.out.empty())) {

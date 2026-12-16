@@ -14,9 +14,16 @@
 //                    steady upload), at most every FRAMES frames (default 1).
 // --board SEAT:KB@S  at S seconds that seat sends a board's state of KB to every other seat (a step aside, a leave).
 //
+// --sent             prints what every machine together sent each second (KB), and the backups come in it.
+// --sent-most KB@FROM-TO  fails if more than KB a second was sent in any of those seconds (a way gone dead, the line's
+//                    cut= or mtu=: src/net/test_line.hpp; nothing that comes, so it must slow down).
+// --back SEAT@S:MS   fails unless a backup from that seat reached every other within MS of second S (the way back).
+// --only-sent        judges these alone (with a way cut the buttons go around through another seat, later).
+//
 // Judged (docs/sending.md): each seat's buttons at each other seat no more than a frame later than their quickest
 // at the 99th percentile and two frames at most, and a seat's transfers given at least 70% of its upload's speed
 // (when one is set and they're sending all the time). Prints one line per pair, then PASS or FAIL; the exit code 0 or 1.
+#include "net/event_log.hpp"
 #include "net/session.hpp"
 #include "net/test_line.hpp"
 #include "net/udp.hpp"
@@ -62,6 +69,8 @@ struct Book {
     std::vector<std::vector<uint64_t>> backup_bytes;
     std::vector<std::vector<Clock::time_point>> backup_last;
     std::vector<Clock::time_point> backup_first;
+    struct Come { int from, at; Clock::time_point when; std::size_t bytes; };
+    std::vector<Come> backup_come;
     std::vector<std::vector<double>> backup_s; // [sender]: each backup's time from sent to come (s)
     // boards: (sender, receiver) -> ms from sent to come
     std::map<std::pair<int, int>, double> board_ms;
@@ -100,6 +109,11 @@ int main(int argc, char** argv) {
     bool quiet = false;
     double late_p99 = -1, late_most = -1; // (--late: ms allowed; default a frame and two, plus the lines' own jitter)
     double backup_slack = 1; // (--backup-slack F: a backup may take F times its ideal)
+    bool sent_shown = false, only_sent = false;
+    struct SentMost { double kb, from, to; };
+    std::vector<SentMost> sent_most;
+    struct Back { int seat; double at, ms; };
+    std::vector<Back> backs;
     double board_slack = 1; // (--board-slack F: a board may take F times its limit)
     const auto seat_of = [](const std::string& s) { return s == "all" ? -1 : std::atoi(s.c_str()) - 1; };
     for (int i = 1; i < argc; ++i) {
@@ -115,6 +129,15 @@ int main(int argc, char** argv) {
         else if (a == "--seconds") seconds = std::atof(next().c_str());
         else if (a == "--name") name = next();
         else if (a == "--quiet") quiet = true;
+        else if (a == "--sent") sent_shown = true;
+        else if (a == "--only-sent") only_sent = true;
+        else if (a == "--sent-most") {
+            SentMost m{0, 0, 1e9};
+            std::sscanf(next().c_str(), "%lf@%lf-%lf", &m.kb, &m.from, &m.to), sent_most.push_back(m);
+        } else if (a == "--back") {
+            Back b{1, 0, 0};
+            std::sscanf(next().c_str(), "%d@%lf:%lf", &b.seat, &b.at, &b.ms), --b.seat, backs.push_back(b);
+        }
         else if (a == "--late") std::sscanf(next().c_str(), "%lf,%lf", &late_p99, &late_most);
         else if (a == "--backup-slack") backup_slack = std::atof(next().c_str());
         else if (a == "--board-slack") board_slack = std::atof(next().c_str());
@@ -180,6 +203,7 @@ int main(int argc, char** argv) {
                 book.backup_s[from].push_back(std::chrono::duration<double>(Clock::now() - book.sent[from][frame]).count());
             book.backup_bytes[from][me->seat] += data.size();
             book.backup_last[from][me->seat] = Clock::now();
+            book.backup_come.push_back({from, me->seat, Clock::now(), data.size()});
         };
         cb.board = [&book, me](uint8_t from, uint64_t, std::vector<uint8_t>) {
             std::lock_guard g(book.lock);
@@ -219,9 +243,11 @@ int main(int argc, char** argv) {
     const auto begin = Clock::now();
     std::vector<int> since_backup(seats, 0);
     std::vector<bool> board_done(boards.size(), false);
+    std::vector<uint64_t> sent_at{net::traffic::sent.load()}; // (what all had sent at each second)
     for (uint64_t f = 1; f <= frames; ++f) {
         std::this_thread::sleep_until(begin + std::chrono::microseconds(static_cast<int64_t>(static_cast<double>(f) * kFrameMs * 1000)));
         const auto now = Clock::now();
+        if (f % 60 == 0) sent_at.push_back(net::traffic::sent.load());
         for (int s = 0; s < seats; ++s) {
             {
                 std::lock_guard g(book.lock);
@@ -340,6 +366,31 @@ int main(int argc, char** argv) {
                 if (most > 0) std::printf(" (%.2f s at most)%s", most, ok ? "" : "  FAIL");
                 std::printf("\n");
             }
+        }
+    if (only_sent) pass = true;
+    for (std::size_t i = 1; i < sent_at.size(); ++i) {
+        const double kb = static_cast<double>(sent_at[i] - sent_at[i - 1]) / 1024, t = static_cast<double>(i);
+        double come = 0;
+        for (const auto& c : book.backup_come) {
+            const double at = std::chrono::duration<double>(c.when - begin).count();
+            if (at >= t - 1 && at < t) come += static_cast<double>(c.bytes) / 1024;
+        }
+        bool over = false;
+        for (const SentMost& m : sent_most) over = over || (t - 1 >= m.from && t <= m.to && kb > m.kb);
+        pass = pass && !over;
+        if (sent_shown || over) std::printf("  second %2.0f: %.0f KB sent, %.0f KB of backups come%s\n", t, kb, come, over ? "  FAIL" : "");
+    }
+    for (const Back& b : backs)
+        for (int r = 0; r < seats; ++r) {
+            if (r == b.seat) continue;
+            double ms = -1;
+            for (const auto& c : book.backup_come) {
+                const double at = std::chrono::duration<double>(c.when - begin).count();
+                if (c.from == b.seat && c.at == r && at >= b.at && (ms < 0 || (at - b.at) * 1000 < ms)) ms = (at - b.at) * 1000;
+            }
+            const bool ok = ms >= 0 && ms <= b.ms;
+            pass = pass && ok;
+            std::printf("  %d's backups back at %d %.0f ms after second %.0f%s\n", b.seat + 1, r + 1, ms, b.at, ok ? "" : "  FAIL");
         }
     std::printf("%s\n", pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;

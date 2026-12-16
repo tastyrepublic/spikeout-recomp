@@ -44,6 +44,15 @@ struct TestLine {
     double loss = 0, burst_loss = 0;
     int burst_len = 0;
     double bunch_ms = 0;
+    // A way gone dead: from `from` to `to` (seconds from the session's start) nothing sent straight to that seat (0-3;
+    // -1 every one) arrives, everyone else's as before; and datagrams past `mtu` bytes lost from mtu_from on (a route
+    // that takes only small ones).
+    struct Cut {
+        int seat;
+        double from, to;
+    };
+    std::vector<Cut> cuts;
+    double mtu = 0, mtu_from = 0;
 
     bool up_any() const {
         return up_rate > 0 || !up_steps.empty() || up_greedy_ms > 0 || !latency_out.empty() || jitter_ms > 0 || spike_ms > 0 ||
@@ -54,7 +63,7 @@ struct TestLine {
     // From the environment:
     // - SPIKEOUT_TEST_LINE=key=value,... with keys up, upqueue, upsteps (KB@S;KB@S...), cross, greedy, down, downqueue,
     //   downsteps, out (ms), outsteps (MS@S;MS@S...), in (ms), jitter, spike (ms@every s), loss (%), burst (% chance, then @length), bunch (ms).
-    //   Speeds in KB/s (1024 bytes).
+    //   Speeds in KB/s (1024 bytes). cut=SEAT@FROM-TO;... (a seat from 1, 0 every one; seconds), mtu=BYTES@FROM.
     // - The older switches, still taken: SPIKEOUT_TEST_LINK=KB[,LOSS] (the upload, a second's queue), SPIKEOUT_TEST_LATENCY
     //   =MS[,MS@SECONDS...], SPIKEOUT_TEST_LATENCY_IN=MS, SPIKEOUT_TEST_JITTER=MS[,SPIKE_MS@EVERY_S].
     static TestLine from_env() {
@@ -129,6 +138,16 @@ struct TestLine {
                 std::sscanf(value.c_str(), "%lf@%d", &p, &n);
                 burst_loss = p / 100, burst_len = n;
             } else if (key == "bunch") bunch_ms = x;
+            else if (key == "mtu") std::sscanf(value.c_str(), "%lf@%lf", &mtu, &mtu_from);
+            else if (key == "cut") {
+                for (std::size_t p = 0; p < value.size();) {
+                    Cut c{0, 0, 1e9};
+                    if (std::sscanf(value.c_str() + p, "%d@%lf-%lf", &c.seat, &c.from, &c.to) >= 2) --c.seat, cuts.push_back(c);
+                    const std::size_t e = value.find(';', p);
+                    if (e == std::string::npos) break;
+                    p = e + 1;
+                }
+            }
             else {
                 if (bad) *bad = key;
                 return false;
