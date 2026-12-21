@@ -52,6 +52,23 @@ TEST_CASE("reports_a_long_games_bundle_fits")
     CHECK_EQ(files[0].second.size(), std::size_t{5000});
 }
 
+TEST_CASE("reports_a_bundle_still_too_big_loses_its_largest_extras") {
+    std::vector<std::pair<std::string, std::string>> files{{"problem.txt", "what"}, {"log.txt", std::string(3000, 'l')}, {"game.inputs", std::string(4000, 'i')},
+                                                           {"game.state", std::string(9000, 's')}, {"join-state-5.state", std::string(6000, 'j')}};
+    auto all = files;
+    problems::fit(files, 15000); // (the larger state goes, the other stays to replay from)
+    CHECK_EQ(files.size(), std::size_t{4});
+    CHECK_EQ(files[3].first, std::string("join-state-5.state"));
+    CHECK(files[0].second.find("left out, too big to send: game.state") != std::string::npos);
+    files = all;
+    problems::fit(files, 8000); // (both; the log and the inputs stay)
+    CHECK_EQ(files.size(), std::size_t{3});
+    CHECK_EQ(files[2].first, std::string("game.inputs"));
+    files = all;
+    problems::fit(files, 1000);
+    CHECK_EQ(files.size(), std::size_t{1});
+}
+
 TEST_CASE("reports_who_is_slow") {
     CHECK_EQ(history::why_slow(1.0, 9, 1, 100), std::string("full speed"));
     CHECK_EQ(history::why_slow(0.57, 30, -1, 0), std::string("this PC is too slow"));

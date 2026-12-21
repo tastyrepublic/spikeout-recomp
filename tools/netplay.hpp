@@ -1094,14 +1094,18 @@ inline void find_addresses(net::LobbyClient& lobby, net::Session& session, bool 
 // by the code returned). `takeover`: the code of the room this machine hosts
 // now (its host left the game in progress): the lobby lists it under that
 // code again, as it was, if it still remembers it (else a new code).
-inline std::optional<std::string> lobby_offer(net::LobbyClient& lobby, net::Session& session, const std::string& name,
-                                              uint8_t seats, bool listed, const std::string& takeover = {}) {
+inline net::Json offer_message(net::Session& session, const std::string& name, uint8_t seats, bool listed, const std::string& takeover) {
     net::Json m = net::Json::object();
     m.set("t", "host"), m.set("name", name), m.set("seats", static_cast<int>(seats)), m.set("public", listed);
     m.set("session", hex64(session.session_id())), m.set("port", static_cast<int>(session.port()));
     m.set("candidates", address_list(session.candidates()));
     if (!takeover.empty()) m.set("takeover", takeover);
-    lobby.send(m);
+    m.set("key", hex64(session.room_key())); // (the lobby's alone: our own room listed again over another connection)
+    return m;
+}
+inline std::optional<std::string> lobby_offer(net::LobbyClient& lobby, net::Session& session, const std::string& name,
+                                              uint8_t seats, bool listed, const std::string& takeover = {}) {
+    lobby.send(offer_message(session, name, seats, listed, takeover));
     const auto hosted = lobby.wait_for("hosted", 10000);
     if (!hosted || (*hosted)["t"].as_string() != "hosted") return std::nullopt;
     return (*hosted)["code"].as_string();

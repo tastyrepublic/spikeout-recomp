@@ -1148,6 +1148,22 @@ inline void auto_board_said(AutoBoard::Verdict v, double ms, double every_ms, co
     else if (v != AutoBoard::Verdict::none) history::say("every board wanted again: one board takes %.1f ms a frame (every board %.1f)", ms, every_ms);
 }
 
+// Every other player lost at once (net::Session::held, issue 52): this machine's own board stands here, at a frame's
+// end, until the frontend has settled it (tools/room_return.hpp), and every other board waits for it as for any late
+// machine's inputs: nobody else is there to be held up. True if it stood (the caller's pace starts afresh then).
+// `quit`: the boards stopping.
+inline bool hold_alone(const net::Session& session, uint64_t frame, const std::function<bool()>& quit, const char* tag) {
+    if (!session.held()) return false;
+    const auto from = std::chrono::steady_clock::now();
+    std::printf("%s: the game stands still at frame %llu: every other player lost\n", tag, static_cast<unsigned long long>(frame));
+    std::fflush(stdout);
+    while (session.held() && !quit()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (!quit())
+        std::printf("%s: the game goes on from frame %llu after %.1f s\n", tag, static_cast<unsigned long long>(frame),
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count());
+    return true;
+}
+
 // Joined in progress, the cabinet taken: still short of the frame it is ours from (the authority chose it ahead of its
 // own frame then), run unpaced until there, as catching up (2026-11-10: the inputs come in order, behind the state and
 // the rest, so the furthest of them lag the others' game; caught up by them, a joiner took its seat ~300 frames short

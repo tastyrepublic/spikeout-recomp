@@ -213,6 +213,9 @@ int main(int argc, char** argv) {
         cb.log = [quiet, s](const std::string& text) {
             if (!quiet) std::printf("  [%d] %s\n", s + 1, text.c_str());
         };
+        cb.detail = [quiet, s](const std::string& text) { // (the log file's lines too: a route lost, a pace stuck)
+            if (!quiet) std::printf("  [%d] %s\n", s + 1, text.c_str());
+        };
         m->session = std::make_unique<net::Session>(std::move(cb), 0x6E657462656E6368ull);
         m->session->set_test_line(lines[s]);
         machines.push_back(std::move(m));

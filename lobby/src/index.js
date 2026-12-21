@@ -12,8 +12,11 @@
 //   list   {from}                        -> games {games: [{code, name, seats, taken, watchers, started, session, country,
 //                                                  ms}], from, total} (LIST_PAGE from `from`: waiting first, then in
 //                                                  progress with a cabinet free, then full ones (to watch))
-//   host   {name, seats, public, session, port, candidates[, takeover: code]}
-//                                        -> hosted {code}
+//   host   {name, seats, public, session, port, candidates[, takeover: code][, key]}
+//                                        -> hosted {code} (key: a secret of the machine's, kept with its game, told to
+//                                           nobody: with it the machine lists its game again over a new connection)
+//   whose  {session, key}                -> whose {rooms: [{code, taken, seats, ago}]} (a host back after losing
+//                                           everyone: who else has listed this game, `ago` ms ago; its own left out)
 //   update {taken, started[, watchers, stage, area, difficulty]}  (the host's game; stage and area: what its game is playing;
 //                                        difficulty: its arcade level + 1, 1 easiest - 5 hardest, release 6)
 //   unhost {}
@@ -341,19 +344,36 @@ export class Lobby extends DurableObject {
 					started: false,
 					public: m.public !== false,
 					session,
+					key: text(m.key, 16),
 					created: Date.now(),
+					at: Date.now(), // (since when this machine hosts it: whose)
 					candidates: candidates(m.candidates, seen && port ? `${seen}:${port}` : ""),
 				};
 				// Taking over a room whose host left its game in progress (a player
 				// in it hosts it now): the same code, name, seats and listing, if the
 				// session is that room's (only its players know it) and it's free.
+				// Or the same machine over a new connection, its last one dead with nobody told yet (its internet gone
+				// a while): known by its key; that connection's game is this one's then.
 				if (m.takeover) {
 					const code = text(m.takeover, CODE_LENGTH).toUpperCase();
+					const mine = a.game.key && session ? this.players().find((p) => p.ws !== ws && p.a.build === a.build && p.a.game &&
+						p.a.game.code === code && p.a.game.session === session && p.a.game.key === a.game.key) : null;
+					if (mine) {
+						const { name, seats: all, public: open, created, at } = mine.a.game;
+						Object.assign(a.game, { code, name, seats: all, public: open, created, at });
+						mine.a.game = null;
+						mine.ws.serializeAttachment(mine.a);
+					}
 					const was = await this.ctx.storage.get(`room:${code}`);
 					if (was && was.until > Date.now() && was.build === a.build && was.session === session && session &&
 						!this.players().some((p) => p.a.game && p.a.game.code === code)) {
 						Object.assign(a.game, { code, name: was.name, seats: was.seats, public: was.public, created: was.created });
 						await this.ctx.storage.delete(`room:${code}`);
+					} else if (!mine && a.game.key && session && code.length === CODE_LENGTH && [...code].every((c) => CODE_LETTERS.includes(c)) &&
+						!(was && was.until > Date.now()) && !this.players().some((p) => p.a.game && p.a.game.code === code)) {
+						// (a waiting room's connection closed, or every connection as the lobby was updated: nothing remembered;
+						// its host back with the code its players know, if nobody has it)
+						a.game.code = code;
 					}
 				}
 				ws.serializeAttachment(a);
@@ -372,6 +392,14 @@ export class Lobby extends DurableObject {
 				if (m.difficulty !== undefined) a.game.difficulty = Math.min(5, Math.max(0, Number(m.difficulty) | 0));
 				ws.serializeAttachment(a);
 				return;
+
+			case "whose": {
+				const session = text(m.session, 20), key = text(m.key, 16);
+				const rooms = session ? this.players().filter((p) => p.a.game && p.a.game.session === session && p.a.build === a.build &&
+					(p.a.kind || "") === (a.kind || "") && !(key && p.a.game.key === key)) : [];
+				return send({ t: "whose", rooms: rooms.map(({ a: { game: g } }) => ({ code: g.code, taken: g.taken, seats: g.seats,
+					ago: Math.max(0, Date.now() - (g.at || g.created || 0)) })) });
+			}
 
 			case "unhost":
 				a.game = null;

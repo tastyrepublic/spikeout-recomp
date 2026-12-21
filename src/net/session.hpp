@@ -55,7 +55,7 @@
 namespace net {
 
 constexpr uint16_t kDiscoveryPort = 47326;
-constexpr uint8_t kProtocol = 21; // (21: the host removes a player before the start (kRemoved); 20: team voice, its own datagrams (kVoice, net/voice_link.hpp); 19: the sound chips' state another shape (a joiner's cabinet comes with the host's); 18: the enemies' empty slots made the same on every cabinet at a join and an area's start (m3::games::reset_empty_enemies); 17: the Widescreen HUD's marks, a part's stacked rows together (a joiner's state, from several players, another build's); 16: a board's state asked for whole by a machine with no copy of it (kWantBoard's flag); 15: the Widescreen HUD's marks in the states (a joiner's state another build's shape; 13 on main, 15 once merged with 13-14); 14: every input and reliable datagram carries the sender's clock and the newest of the other's with its arrival (one-way delays: the pace kept in step with the line, net/pace.hpp); 13: a seat taken from a frame its catching-up player won't reach moved later or cancelled (kPostpone, kRetaken), the room never waiting for it; 12: the reliable channel's window sized to the line (its rate times its round trip, 256 to 2048 pieces), the acknowledgement naming every piece of it; 11: the room through the internet or not, in its start (StartInfo::internet: rollback on every machine of an internet room); 10: a vanished player's last input held kDropHeld frames, then none; 2: spectators; 3: selective acknowledgements, the state's size, catch-up in the status; 4: acknowledgements over the whole window, a joiner's state in chunks from several players; 5: the link as the hardware does it (m3::CommBoardOptions::cut_through): the cabinets run level, so games and their states aren't another build's; 6: a slow joiner watching, its seat kept (Status::watching), never taken anyway; 7: a slow player stepping aside to watch, its seat kept (kAside); 8: the room timing plan (kPlan; round trips and rollback room in kStatus); 9: a parting says its inputs end at its frame, kParting)
+constexpr uint8_t kProtocol = 22; // (22: a lost route's others tested (kProbe); 21: the host removes a player before the start (kRemoved); 20: team voice, its own datagrams (kVoice, net/voice_link.hpp); 19: the sound chips' state another shape (a joiner's cabinet comes with the host's); 18: the enemies' empty slots made the same on every cabinet at a join and an area's start (m3::games::reset_empty_enemies); 17: the Widescreen HUD's marks, a part's stacked rows together (a joiner's state, from several players, another build's); 16: a board's state asked for whole by a machine with no copy of it (kWantBoard's flag); 15: the Widescreen HUD's marks in the states (a joiner's state another build's shape; 13 on main, 15 once merged with 13-14); 14: every input and reliable datagram carries the sender's clock and the newest of the other's with its arrival (one-way delays: the pace kept in step with the line, net/pace.hpp); 13: a seat taken from a frame its catching-up player won't reach moved later or cancelled (kPostpone, kRetaken), the room never waiting for it; 12: the reliable channel's window sized to the line (its rate times its round trip, 256 to 2048 pieces), the acknowledgement naming every piece of it; 11: the room through the internet or not, in its start (StartInfo::internet: rollback on every machine of an internet room); 10: a vanished player's last input held kDropHeld frames, then none; 2: spectators; 3: selective acknowledgements, the state's size, catch-up in the status; 4: acknowledgements over the whole window, a joiner's state in chunks from several players; 5: the link as the hardware does it (m3::CommBoardOptions::cut_through): the cabinets run level, so games and their states aren't another build's; 6: a slow joiner watching, its seat kept (Status::watching), never taken anyway; 7: a slow player stepping aside to watch, its seat kept (kAside); 8: the room timing plan (kPlan; round trips and rollback room in kStatus); 9: a parting says its inputs end at its frame, kParting)
 constexpr std::size_t kMaxSeats = 4;
 constexpr std::chrono::milliseconds kDropAfter{3000};
 // A player in a game going on, heard nothing from for this long, is let go (its cabinet idle from the furthest of
@@ -220,6 +220,7 @@ public:
     // This player's cabinet (its settings EEPROM and backup RAM), before
     // hosting or joining: every machine starts this player's board from it.
     void set_cabinet(std::vector<uint8_t> eeprom, std::vector<uint8_t> backup);
+    std::pair<std::vector<uint8_t>, std::vector<uint8_t>> cabinet() const; // (as given: another session's, for the same player)
     // This player's country (the lobby's welcome: Cloudflare's two letters; none on a LAN): its own seat's, and a
     // host's in the roster it sends (SeatView::country; a joiner's comes from the lobby through the host, expect).
     void set_country(const std::string& country);
@@ -495,6 +496,29 @@ public:
     // This machine hosts the room: from the start, or since the host left a
     // game in progress (host migration: the lowest seat still connected).
     bool hosting() const;
+    // Every other player gone silent at once, none with a goodbye, the host among them: our own connection lost, or
+    // theirs; nobody here can tell (issue 52). With hold_when_alone (an internet game whose room the frontend can look
+    // up on the lobby: tools/room_return.hpp) the game is held: the frontend stops its frames while held(), and either
+    // goes back to the room (another session, this one left) or calls go_on(), hosting the room from there as after
+    // any host gone. Without it, or with anyone else still here: the host's change at once, as ever.
+    // And the room's own host, losing its last players the same way: it can't tell their connection gone from its own.
+    // Its game goes on while the frontend asks the lobby (lost(), not held()): stand_still() once the answer says its
+    // own was gone, or none comes; go_on() when the room is ours still. A player back meanwhile settles it by itself.
+    struct Lost {
+        std::string who;      // the host's name (ours: the player's lost last)
+        bool several = false; // others lost with it
+        bool ours = false;    // we hosted the room
+    };
+    void hold_when_alone(bool on);
+    bool lost_everyone() const { return lost_.load(std::memory_order_relaxed); } // (lost() has something; no lock)
+    void stand_still();
+    // A secret of this machine's, for the lobby alone: our room listed again over another connection (docs/netplay.md).
+    uint64_t room_key() const;
+    bool held() const { return held_.load(std::memory_order_relaxed); } // (no lock: asked each frame)
+    std::optional<Lost> lost() const;
+    void go_on();
+    // Joining: why the host refused us ("": it didn't).
+    std::string refused() const;
     // The host: its room's beacons reach no one (net::Announcing): a room on this network can't be found.
     bool unannounced() const;
     // The seat whose machine hosts the room now (host migration changes it; 0xFF: not known yet).
@@ -534,6 +558,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::string error_;
     std::atomic<bool> started_{false};
+    std::atomic<bool> held_{false}, lost_{false};
 };
 
 } // namespace net

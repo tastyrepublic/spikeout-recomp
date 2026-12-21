@@ -105,6 +105,15 @@ struct NetPills {
     char speed_look = 'g';
 };
 
+// The screen over the held game when every other player was lost at once (net::Session::held): a title, what's being
+// done about it, and a button held down to go on without them (`held`: how full, 0-1); an empty title: none.
+struct LostScreen {
+    std::string title, line;
+    std::string key, button; // (the button: "Hold KEY BUTTON", the key drawn as a cap)
+    std::string note;        // (what pressing it means: shown only while it's held)
+    float held = 0;
+};
+
 // A page for typing a short code (a game's): a box of its letters and an
 // on-screen keyboard of the letters it may have, for pads and the mouse;
 // a keyboard types into it (and pastes, Ctrl+V).
@@ -194,6 +203,8 @@ public:
     void set_watch_banner(const std::string& who, const std::string& note = {});
     // A spectator's switch taking a while: the game dimmed under it (still running), this in the middle; empty: none.
     void set_switch_cover(const std::string& text);
+    void set_lost(const LostScreen& s);
+    bool lost_button_at(float x, float y) const; // (a point in the window's coordinates: a mouse's, a finger's)
     // A touch screen's controls over the game, under the menu (none: hidden).
     void set_touch(const std::vector<TouchDisc>& discs);
 
@@ -257,7 +268,8 @@ private:
     std::unique_ptr<Impl> impl_;
     std::string error_;
     bool open_ = false;
-    bool fps_shown_ = false, net_shown_ = false, loading_shown_ = false, banner_shown_ = false, cover_shown_ = false;
+    bool fps_shown_ = false, net_shown_ = false, loading_shown_ = false, banner_shown_ = false, cover_shown_ = false, lost_shown_ = false;
+    LostScreen lost_; // (what it shows)
     // (a pointer's place in its window, as the menu's page has it: the page is scaled on the two screens)
     void to_page(SDL_WindowID window, float& x, float& y) const;
     bool pad_on_ = false, pad_changed_ = false;

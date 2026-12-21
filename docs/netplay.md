@@ -351,6 +351,91 @@ The host leaving (2026-10-27, the owner's choices):
   code, took seat 1 from frame 2991; no hash check differing anywhere.
   (Before the deploy it came back under a new code, and the old one found
   nothing: the fallback.)
+
+Losing everyone at once (2026-12-19, issue 52's third problem, the owner's
+choices):
+- A player of an internet game who loses every other player at the same
+  moment, with no goodbye, can't tell the host gone from its own connection
+  gone. It was always taken for the host leaving: the player went on alone
+  as the host of a second copy of the room, the real one often still there.
+- Now (Session::held, asked for with hold_when_alone: only a player who
+  joined by the room's code) its game stands still, dimmed, and the lobby
+  is asked over a connection of its own whether the code still has that
+  room (tools/room_return.hpp, tools/room_rejoin.hpp):
+  - there: back in as a new player would, with another session beside the
+    old game, which is left only once the room's game has come; what was
+    played alone (the 3 s before the drop) goes;
+  - gone, or its host not answering for 10 s while the lobby does: the game
+    goes on here, this machine its host, listed under the old code if the
+    lobby lets it go, else a new one;
+  - full for 10 s: on here, under a new code;
+  - no lobby: our own internet is down; asked again every 2 s for as long
+    as it takes.
+  "Continue without NAME", held 2 s (a press begun on that screen: Enter,
+  Space, a pad's A or Start, a raw stick's button, the mouse or a finger on
+  it), goes on alone at any moment, under a new code. The button is a pill
+  that fills as the loading bars do, and names the key ("Hold ENTER to
+  continue without NAME"; the pad's own name for A once a pad was used last);
+  what going on means is said only while it's held, by the lobby's last
+  answer: the room there, full, its host silent, or not known (offline). Not
+  listed as it goes on ("YOU'RE OFFLINE, NOBODY CAN JOIN YET"): listed once
+  the lobby answers, the code said then (the owner's choices, 2026-12-21).
+- Never held: the host's goodbye; anyone else still heard (the room goes on
+  at its next host, as above); a LAN game (no lobby to ask); a spectator.
+  The room's own host: below.
+- While held no room is announced on the LAN and the host's spectators
+  aren't taken over; both from go_on() on.
+- Also fixed: a lobby connection gone dead since the join left a new host's
+  room on no list ("the lobby didn't answer"); another is made (list_again).
+- gamerun does the same with the same code, but starts itself again rather
+  than joining beside the old game (its boards are made once).
+- Tests: unit tests (held, a goodbye, no lobby, a third player still here;
+  each answer to its end), tools/room-return-tests.ps1 (gamerun and the
+  window, through the real lobby: SPIKEOUT_TEST_LINE's cut, counted from
+  the program's first session now, SPIKEOUT_TEST_LOBBY_DOWN=FROM-TO,
+  SPIKEOUT_TEST_LOST_HOLD=SECONDS, gamerun --net-go-on SECONDS).
+
+The host losing everyone (2026-12-20, the other side of the same cut; the
+owner's choices):
+- A host whose last players go silent can't tell their connection gone from
+  its own either. Mostly it is theirs, so its game goes on while the lobby
+  is asked (Session::Lost::ours, lost_everyone(); held() only once
+  RoomReturn::stand_still()):
+  - the room is still ours: on as it was, nothing shown; listed again under
+    its code where our connection to the lobby died meanwhile;
+  - no answer in 2 s: our internet is down; the game stands still, dimmed,
+    as above, asked again for as long as it takes, then as here;
+  - another machine hosts it now: into that room as a player, the old game
+    left once the room's has come; its host silent, or the room full, 10 s:
+    on here as the host;
+  - a player heard again, or one joining, meanwhile: on at once.
+- Several lost at once: asked again for 5 s, as the others' next host may
+  not be listed yet.
+- The lobby's `whose {session, key}`: the machines listing this session's
+  room, how long each has (`ago`), but for the asker's own. Asked by the
+  session, not the code: the old host's dead connection keeps the code on
+  the lobby, so the next host gets a new one. Only a listing made since the
+  loss counts (6 s of slack): a player who went on alone long before has the
+  same session, and isn't the room.
+- `host` with `takeover` and `key` (Session::room_key, random, told to the
+  lobby alone): a machine's own room over a new connection, from its dead one.
+- A lobby that doesn't know `whose` yet: on here, as before.
+- Never: while a spectator or anyone else is still heard; a goodbye; a LAN
+  game; arcade link.
+- The host's lobby connection dying while its players stay (2026-12-20; the
+  room was on no list until the host changed): the host pings it every 15 s;
+  no answer in 10 s, or closed for 5 s, and the room is listed again under
+  its code over a new connection, made beside the old one, the game waiting
+  for nothing; no answer, again after 10, 20, 40, then every 60 s
+  (tools/listing_check.hpp, ListingKeeper in tools/room_rejoin.hpp, the
+  window's and gamerun's). Waiting rooms too, in the window. The lobby
+  gives a host with a key its code back where nobody has it (a waiting room,
+  or the lobby updated: nothing remembered). Tests: h7, h8, v7.
+- Tests: unit tests, lobby/test, tools/room-return-tests.ps1 h2-h6 (gamerun)
+  and v2-v6 (the window hosting); -LocalLobby runs lobby/ on this PC
+  (SPIKEOUT_TEST_LOBBY=URL), SPIKEOUT_TEST_LOBBY_DEAD=1: a lobby connection
+  cut stays dead, the lobby not told.
+
 - Menus: entering a room puts its page straight over the main menu, made
   again (so "Your room" shows); leaving or closing makes it again too.
   Network play's Host and Join aren't there while in a room.

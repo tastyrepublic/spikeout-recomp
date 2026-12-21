@@ -37,13 +37,24 @@ four-player co-op over the internet, one player a PC, as four linked cabinets pl
 ## Spikers Battle's fighters in Spikeout (in development)
 
 <p align="center">
-  <a href="https://youtu.be/8KqTD6FvvWc"><img src="docs/images/hikaru.webp" alt="Hikaru from Spikers Battle fighting in Spikeout: combos, a charged uppercut, a running lariat and a special throw" width="720"></a>
-  <br><sub><b>Hikaru from Spikers Battle, in Spikeout.</b> <a href="https://youtu.be/8KqTD6FvvWc">▶ Watch the full video on YouTube</a></sub>
+  <a href="https://youtu.be/HcVYZ0QkIlg"><img src="docs/images/sb-select-hikaru.jpg" alt="Hikaru on the new select screen of Spikeout with the Spikers Battle fighters" width="720"></a>
+  <br><sub><b>Hikaru and Fengli, with their own place in Spikeout.</b> <a href="https://youtu.be/HcVYZ0QkIlg">▶ Watch the video on YouTube</a></sub>
 </p>
 
 A sister project brings the 15 fighters of Spikers Battle (SEGA, 2001) into Spikeout's co-op adventure:
-**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. Hikaru is playable in
-a test build; there is nothing to download yet, and it will never include any game files.
+**[Spikers Battle fighters in Spikeout](https://github.com/tastyrepublic/spikers-battle-port)**. **Hikaru and Fengli
+are done**, added beside the four original fighters: a new select screen, a continue screen that lets you switch to
+them, their faces on the map, second colours and linked play on 2 to 4 cabinets.
+
+| | |
+|---|---|
+| ![The continue screen with Hikaru and Fengli](docs/images/sb-continue.jpg) | ![Linked play on four cabinets with the new fighters](docs/images/sb-link-four.jpg) |
+
+**The ROM builder is coming soon:** a small program that makes the new ROM from your own Spikeout: Final Edition and
+Spikers Battle sets. It holds no game files and nothing made from them. The new ROM runs in Supermodel 3; support in
+this recompilation comes next.
+
+<p align="center"><img src="docs/images/sb-builder.jpg" alt="The ROM builder" width="640"></p>
 
 ## Latest update
 

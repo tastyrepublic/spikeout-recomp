@@ -3,9 +3,12 @@
 #include "net/digest.hpp"
 #include "net/direct.hpp"
 #include "net/pace.hpp"
+#include "net/test_line.hpp"
 #include "net/session.hpp"
 #include "net/stun.hpp"
 #include "net/update.hpp"
+#include "../tools/listing_check.hpp"
+#include "../tools/room_return.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -426,6 +429,85 @@ TEST_CASE("net session: two machines on this one, inputs each frame, a hash, a g
     CHECK_EQ(*host_seen.idle[1], 210u);
 }
 
+// A way gone dead in play while another of the player's addresses still works (issue 52's second problem: the same way
+// kept for the rest of the game): its others tested, the game moved to one that answers, inputs going both ways again
+// well inside the 3 s a silent player is let go in. One way only too: ours to it dead, its to us not.
+static void route_lost_case(bool both_ways) {
+    Seen host_seen, guest_seen;
+    std::mutex said_lock;
+    std::vector<std::string> said; // (both machines' log file lines)
+    auto with_detail = [&](Seen& s) {
+        Session::Callbacks cb = s.callbacks();
+        cb.detail = [&](const std::string& line) {
+            std::lock_guard g(said_lock);
+            said.push_back(line);
+        };
+        return cb;
+    };
+    Session host(with_detail(host_seen), 42);
+    CHECK(host.host("host", 2));
+    const std::vector<Address> others = host.candidates(); // (this PC's own networks: the routes besides loopback)
+    if (others.empty()) return; // (a machine on no network: no other route to try)
+    GameInfo game{host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, others};
+    Session guest(with_detail(guest_seen), 42);
+    CHECK(guest.join(game, "guest"));
+    for (int i = 0; i < 300 && !host.all_seats_taken(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(host.all_seats_taken());
+    if (!host.all_seats_taken()) return;
+    host.start(StartInfo{});
+    CHECK(guest_seen.wait([&] { return guest_seen.started; }));
+    uint64_t f = 10;
+    const auto play = [&](std::chrono::milliseconds how_long) { // (both pressing, a frame each 17 ms)
+        const auto until = std::chrono::steady_clock::now() + how_long;
+        while (std::chrono::steady_clock::now() < until) {
+            host.local_input(f, {static_cast<uint8_t>(f), 1, 2, 3});
+            guest.local_input(f, {static_cast<uint8_t>(f + 100), 4, 5, 6});
+            ++f;
+            std::this_thread::sleep_for(std::chrono::milliseconds(17));
+        }
+    };
+    play(std::chrono::milliseconds(1500));
+    // The guest's way to the host dead from now on (the way it is on: loopback); the host's to it too, or not.
+    TestLine to_host, to_guest;
+    to_host.cuts.push_back({0, 0, 1e9, true});
+    to_guest.cuts.push_back({1, 0, 1e9, true});
+    guest.set_test_line(to_host);
+    if (both_ways) host.set_test_line(to_guest);
+    const uint64_t cut_at = f;
+    play(std::chrono::milliseconds(4000));
+    const uint64_t end = f;
+    // Every frame from the cut on came both ways, nobody let go.
+    const auto has = [&](Seen& s, uint8_t seat, uint64_t frame) { // (s.lock held: in its wait, or taken here)
+        return std::any_of(s.inputs[seat].begin(), s.inputs[seat].end(), [&](const auto& in) { return in.first == frame; });
+    };
+    CHECK(host_seen.wait([&] { return has(host_seen, 1, end - 1); }));
+    CHECK(guest_seen.wait([&] { return has(guest_seen, 0, end - 1); }));
+    {
+        std::lock_guard g(host_seen.lock);
+        CHECK(has(host_seen, 1, cut_at + 10));
+        CHECK(!host_seen.idle[1].has_value());
+    }
+    {
+        std::lock_guard g(guest_seen.lock);
+        CHECK(!guest_seen.idle[0].has_value());
+    }
+    std::lock_guard g(said_lock);
+    const auto said_it = [&](const std::string& what) {
+        return std::any_of(said.begin(), said.end(), [&](const std::string& s) { return s.find(what) != std::string::npos; });
+    };
+    // (dead both ways, both look for another at once: the first to move is followed by the other, which then says no move
+    // of its own; either's will do. macOS's CI failed now and then on the guest's alone, 2026-12-18 to 21)
+    CHECK(said_it("its route moved from 127.0.0.1:" + std::to_string(host.port())) ||
+          (both_ways && said_it("its route moved from 127.0.0.1:" + std::to_string(guest.port()))));
+}
+
+TEST_CASE("net session: a way gone dead in play, another of the player's addresses tested and taken") {
+    route_lost_case(true);
+}
+TEST_CASE("net session: a way dead one way only (ours to it), another taken; its own to us kept") {
+    route_lost_case(false);
+}
+
 TEST_CASE("net session: the host closing the room before the game starts takes the others out") {
     Session host(Seen{}.callbacks(), 42);
     CHECK(host.host("host", 2));
@@ -616,6 +698,190 @@ TEST_CASE("net session: the host leaving a game in progress, the room goes on: a
     CHECK(right);
 }
 
+// Every other player lost at once (issue 52: Session::held). `how`: 0 the host vanishes; 1 it says goodbye; 2 it
+// vanishes, the hold not asked for (a LAN game's, gamerun without a lobby).
+static void lost_alone_case(int how) {
+    Seen host_seen, a_seen;
+    auto host = std::make_unique<Session>(host_seen.callbacks(), 42);
+    CHECK(host->host("host", 2));
+    Session a(a_seen.callbacks(), 42);
+    GameInfo game{host->session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host->port()}, {}};
+    CHECK(a.join(game, "a"));
+    if (how != 2) a.hold_when_alone(true);
+    for (int i = 0; i < 300 && host->ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host->start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host->local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(a_seen.wait([&] { return a_seen.inputs[0].size() == 50; }));
+    CHECK(!a.held());
+    if (how == 1) host->leave();
+    else host->vanish();
+    CHECK(a_seen.wait([&] { return a_seen.idle[0].has_value(); }, 8000));
+    for (int i = 0; i < 100 && !a.hosting(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(a.hosting());
+    CHECK_EQ(a.held(), how == 0);
+    CHECK_EQ(a.lost().has_value(), how == 0);
+    if (how != 0) return;
+    CHECK(a.lost()->who == "host");
+    CHECK(!a.lost()->several);
+    a.go_on();
+    CHECK(!a.held());
+    CHECK(!a.lost().has_value());
+    for (uint64_t f = 51; f <= 80; ++f) a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF}); // (and the game goes on, the host's cabinet idle)
+    CHECK(a_seen.wait([&] { return a_seen.inputs[0].size() >= 80; }));
+}
+TEST_CASE("net session: the only other player gone silent: the game held until it's settled, then on as its host") { lost_alone_case(0); }
+TEST_CASE("net session: the only other player leaving with a goodbye: never held") { lost_alone_case(1); }
+TEST_CASE("net session: the only other player gone silent, no room to look up: hosted at once as ever") { lost_alone_case(2); }
+
+TEST_CASE("net session: the host gone silent with another player still here: never held, the room goes on") {
+    Seen host_seen, a_seen, b_seen;
+    auto host = std::make_unique<Session>(host_seen.callbacks(), 42);
+    CHECK(host->host("host", 3));
+    Session a(a_seen.callbacks(), 42), b(b_seen.callbacks(), 42);
+    GameInfo game{host->session_id(), 42, "host", 3, 1, false, Address{0x7F000001u, host->port()}, {}};
+    CHECK(a.join(game, "a"));
+    for (int i = 0; i < 300 && host->ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(b.join(game, "b"));
+    a.hold_when_alone(true), b.hold_when_alone(true);
+    for (int i = 0; i < 300 && host->ready_players() < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host->start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    CHECK(b_seen.wait([&] { return b_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host->local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a.local_input(f, {0x22, 0xFF, 0xFF, 0xFF}), b.local_input(f, {0x33, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(b_seen.wait([&] { return b_seen.inputs[0].size() == 50 && b_seen.inputs[1].size() == 50; }));
+    host->vanish();
+    CHECK(a_seen.wait([&] { return a_seen.idle[0].has_value(); }, 8000));
+    CHECK(b_seen.wait([&] { return b_seen.idle[0].has_value(); }, 8000));
+    CHECK(!a.held());
+    CHECK(!b.held());
+}
+
+// The room's own host, its last player gone (issue 52's other side). `how`: 0 silent: asked about, the game not held
+// until told to be; 1 a goodbye: nothing; 2 silent, and a player joins meanwhile: settled by itself.
+static void host_alone_case(int how) {
+    Seen host_seen, a_seen, b_seen;
+    Session host(host_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    auto a = std::make_unique<Session>(a_seen.callbacks(), 42);
+    GameInfo game{host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, {}};
+    CHECK(a->join(game, "a"));
+    host.hold_when_alone(true), a->hold_when_alone(true);
+    for (int i = 0; i < 300 && host.ready_players() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    host.start(StartInfo{});
+    CHECK(a_seen.wait([&] { return a_seen.started; }));
+    for (uint64_t f = 1; f <= 50; ++f) {
+        host.local_input(f, {static_cast<uint8_t>(f), 0xFF, 0xFF, 0xFF});
+        a->local_input(f, {0x22, 0xFF, 0xFF, 0xFF});
+    }
+    CHECK(host_seen.wait([&] { return host_seen.inputs[1].size() >= 50; }));
+    CHECK(!host.lost_everyone());
+    if (how == 1) a->leave();
+    else a->vanish();
+    CHECK(host_seen.wait([&] { return host_seen.idle[1].has_value(); }, 8000));
+    for (int i = 0; i < 20 && !host.lost_everyone(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK_EQ(host.lost_everyone(), how != 1);
+    CHECK(!host.held());
+    CHECK(host.hosting());
+    if (how == 1) return;
+    CHECK(host.lost()->ours);
+    CHECK(host.lost()->who == "a");
+    CHECK(!host.lost()->several);
+    host.stand_still();
+    CHECK(host.held());
+    if (how == 2) {
+        Session b(b_seen.callbacks(), 42);
+        GameInfo running{host.session_id(), 42, "host", 2, 1, true, Address{0x7F000001u, host.port()}, {}};
+        CHECK(b.join(running, "b"));
+        for (int i = 0; i < 500 && host.lost_everyone(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(!host.lost_everyone());
+        CHECK(!host.held());
+        return;
+    }
+    host.go_on();
+    CHECK(!host.held());
+    CHECK(!host.lost_everyone());
+    for (uint64_t f = 51; f <= 80; ++f) host.local_input(f, {0x11, 0xFF, 0xFF, 0xFF});
+    CHECK(host_seen.wait([&] { return host_seen.inputs[1].size() >= 80; })); // (its cabinet idle, the game on)
+}
+TEST_CASE("net session: the host's only player gone silent: asked about, held only when told") { host_alone_case(0); }
+TEST_CASE("net session: the host's only player leaving with a goodbye: nothing asked") { host_alone_case(1); }
+TEST_CASE("net session: the host's only player gone silent, a player joining meanwhile: settled by itself") { host_alone_case(2); }
+
+// What the search for a lost room does with each answer (tools/room_return.hpp), the lobby and the host made up.
+TEST_CASE("room return: the lobby's and the host's answers, each to its end") {
+    using R = tools::RoomReturn;
+    auto run = [](std::vector<R::Ask> asks, std::vector<R::Join> joins, bool joining = true) {
+        auto n = std::make_shared<std::pair<std::atomic<std::size_t>, std::atomic<std::size_t>>>();
+        R::Steps s;
+        s.again = std::chrono::milliseconds(20), s.full_for = std::chrono::milliseconds(60);
+        s.ask = [=](const R::Stop&) { return asks[std::min<std::size_t>(n->first++, asks.size() - 1)]; };
+        if (joining) s.join = [=](const R::Stop&, const std::function<void(R::Now)>&) { return joins[std::min<std::size_t>(n->second++, joins.size() - 1)]; };
+        R r(std::move(s));
+        for (int i = 0; i < 300 && r.end() == R::End::none; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return r.end();
+    };
+    using A = R::Ask;
+    using J = R::Join;
+    using E = R::End;
+    CHECK(run({A::here}, {J::in}) == E::back);
+    CHECK(run({A::here}, {}, false) == E::back);                                    // (gamerun's: found is enough)
+    CHECK(run({A::no_lobby, A::no_lobby, A::here}, {J::in}) == E::back);            // (our internet down, then back)
+    CHECK(run({A::gone}, {J::in}) == E::gone);
+    CHECK(run({A::here}, {J::unanswered}) == E::unanswered);                        // (listed, its host dead)
+    CHECK(run({A::here, A::no_lobby, A::here}, {J::unanswered, J::in}) == E::back); // (silent for our own internet's sake)
+    CHECK(run({A::here, A::gone}, {J::unanswered}) == E::gone);
+    CHECK(run({A::full}, {J::in}) == E::full);
+    CHECK(run({A::full, A::here}, {J::in}) == E::back);                             // (our old seat let go meanwhile)
+    CHECK(run({A::here}, {J::full}) == E::full);
+    CHECK(run({A::here}, {J::failed, J::in}) == E::back);
+    CHECK(run({A::ours}, {J::in}) == E::ours);                                      // (our own room, a player's line gone)
+    CHECK(run({A::no_lobby, A::ours}, {J::in}) == E::ours);
+    CHECK(run({A::here}, {J::unanswered}) == E::unanswered);
+    CHECK(run({A::here, A::ours}, {J::unanswered}) == E::ours);
+    { // (several lost: asked again a while, the others' next host listed meanwhile; never held while it's ours)
+        R::Steps s;
+        auto n = std::make_shared<std::atomic<int>>(0);
+        s.again = std::chrono::milliseconds(20), s.ours_for = std::chrono::milliseconds(5000);
+        s.ask = [n](const R::Stop&) { return ++*n < 5 ? A::ours : A::here; };
+        s.join = [](const R::Stop&, const std::function<void(R::Now)>&) { return J::in; };
+        R r(std::move(s));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(!r.stand_still());
+        for (int i = 0; i < 300 && r.end() == E::none; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(r.end() == E::back);
+        CHECK(r.stand_still());
+    }
+    { // (no answer: held after 2 s, not before)
+        R::Steps s;
+        s.ask = [](const R::Stop&) { return A::no_lobby; };
+        R r(std::move(s));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        CHECK(!r.stand_still());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        CHECK(r.stand_still());
+    }
+    { // (given up: nothing decided, its thread let go at once)
+        R::Steps s;
+        s.ask = [](const R::Stop&) { return A::no_lobby; };
+        const auto from = std::chrono::steady_clock::now();
+        {
+            R r(std::move(s));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(r.now() == R::Now::no_internet);
+            r.cancel();
+            CHECK(r.end() == E::none);
+        }
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(1000));
+    }
+}
+
 TEST_CASE("net session: a failed send is for the log file only, not the room page") {
     std::mutex lock;
     std::string shown, detail;
@@ -776,6 +1042,48 @@ TEST_CASE("net lists: an arcade link room's host removes a player, someone else 
     // (the others reach the new player: a link measured to it, not pings going on to the one removed)
     CHECK(wait([&] { return a.view().links[a.view().my_seat][seat].one_way_ms >= 0; }));
     CHECK(!host.view().started);
+}
+
+TEST_CASE("net lobby: the room listed again once its connection is gone, not before") {
+    using Check = tools::ListingCheck;
+    using std::chrono::seconds;
+    struct Lobby {
+        bool down = false, alive = true;
+        int pings = 0;
+        Check::Clock::time_point heard{};
+        bool failed() const { return down; }
+        void ping() { ++pings; }
+        bool heard_since(Check::Clock::time_point t) const { return heard >= t; }
+    } lobby;
+    Check check;
+    const auto t0 = Check::Clock::now();
+    int s = 0;
+    auto second = [&] {
+        const auto now = t0 + seconds(++s);
+        const int before = lobby.pings;
+        const bool gone = check.gone(lobby, now);
+        if (lobby.alive && lobby.pings > before) lobby.heard = now;
+        return gone;
+    };
+    for (int i = 0; i < 600; ++i) CHECK(!second()); // (answering: never)
+    CHECK(lobby.pings >= 30 && lobby.pings <= 41);
+    lobby.alive = false; // (dead, nobody told)
+    int took = 0;
+    while (!second() && took < 100) ++took;
+    CHECK(took <= 27);
+    // (no answer from the new one: again later, each time longer, a minute at most)
+    for (const int wait : {10, 20, 40, 60, 60}) {
+        check.tried(false, t0 + seconds(s));
+        for (int i = 1; i < wait; ++i) CHECK(!second());
+        CHECK(second());
+    }
+    check.tried(true, t0 + seconds(s));
+    lobby.alive = true;
+    for (int i = 0; i < 100; ++i) CHECK(!second());
+    // (closed: a few seconds later, the players gone with it noticed first)
+    lobby.down = true;
+    for (int i = 0; i < 5; ++i) CHECK(!second());
+    CHECK(second());
 }
 
 TEST_CASE("net update: versions compared as the releases' tags, the newest newer release found in GitHub's list") {

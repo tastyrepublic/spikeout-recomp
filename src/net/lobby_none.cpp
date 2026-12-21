@@ -9,6 +9,7 @@ LobbyClient::~LobbyClient() = default;
 std::string LobbyClient::error() const { return "built without the internet lobby"; }
 void LobbyClient::connect(const std::string&, const std::string&, const std::string&, const std::string&) { failed_ = true; }
 void LobbyClient::send(const Json&) {}
+void LobbyClient::ping() {}
 std::optional<Json> LobbyClient::next(int) { return std::nullopt; }
 std::optional<Json> LobbyClient::wait_for(const std::string&, int) { return std::nullopt; }
 void LobbyClient::run(std::string, std::string) {}

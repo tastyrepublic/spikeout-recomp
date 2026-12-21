@@ -35,6 +35,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -693,9 +694,15 @@ private:
             if (sent.find(name + "\n") != std::string::npos) continue;
             if (!everything && (name.find("-startup.") != std::string::npos || name.find("-hang-alone.") != std::string::npos)) continue;
             if (!go()) break;
+            // (one saved before they were cut to fit: locked, so it can't be now; said once a run, never read again)
+            if (const auto size = fs::file_size(p, ec); !ec && size > kMostSent) {
+                static std::set<std::string> told; // (the sender's thread alone: one at a time, busy_)
+                if (told.insert(name).second) std::printf("reports: %s not sent: too big (%llu KB)\n", name.c_str(), static_cast<unsigned long long>(size / 1024));
+                continue;
+            }
             const std::string bytes = report::detail::read_all(p);
-            if (bytes.empty() || bytes.size() > kMostSent) {
-                std::printf("reports: %s not sent: %s\n", name.c_str(), bytes.empty() ? "it can't be read" : "too big");
+            if (bytes.empty()) {
+                std::printf("reports: %s not sent: it can't be read\n", name.c_str());
                 continue;
             }
             if (!upload("problem", bytes, "application/octet-stream")) break;

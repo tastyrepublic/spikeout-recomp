@@ -69,6 +69,24 @@ inline void fit(std::vector<std::pair<std::string, std::string>>& files, std::si
         if (head == std::string::npos || tail == std::string::npos || tail <= head) continue;
         data = data.substr(0, head + 1) + "# (the middle left out: too long to send)\n" + data.substr(tail + 1);
     }
+    // Still over (a bundle saved by 0.2.1 was, 2026-12-11): the largest extras left out one by one, the saved states, the
+    // dump, the timeline; then, if it must be, anything but the first file, which says what went.
+    const auto size = [&] {
+        std::size_t sum = 0;
+        for (const auto& f : files) sum += f.first.size() * 2 + f.second.size() + 128;
+        return sum;
+    };
+    const auto kept = [](const std::string& name) { return name.ends_with(".txt") || name.ends_with(".inputs"); };
+    while (files.size() > 1 && size() > room) {
+        auto most = files.end();
+        for (const bool any : {false, true}) {
+            for (auto f = files.begin() + 1; f != files.end(); ++f)
+                if ((any || !kept(f->first)) && (most == files.end() || f->second.size() > most->second.size())) most = f;
+            if (most != files.end()) break;
+        }
+        files.front().second += "\nleft out, too big to send: " + most->first + " (" + std::to_string(most->second.size() / 1024) + " KB)";
+        files.erase(most);
+    }
 }
 
 } // namespace tools::problems

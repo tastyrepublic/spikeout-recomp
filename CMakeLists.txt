@@ -190,7 +190,9 @@ add_library(speexdsp STATIC ${speexdsp_dir}/mdf.c ${speexdsp_dir}/preprocess.c $
 file(WRITE ${CMAKE_BINARY_DIR}/speexdsp/speex/speexdsp_config_types.h
     "#ifndef SPEEXDSP_CONFIG_TYPES_H\n#define SPEEXDSP_CONFIG_TYPES_H\n#include <stdint.h>\n"
     "typedef int16_t spx_int16_t;\ntypedef uint16_t spx_uint16_t;\ntypedef int32_t spx_int32_t;\ntypedef uint32_t spx_uint32_t;\n#endif\n")
-target_include_directories(speexdsp SYSTEM PUBLIC ${speexdsp_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/speexdsp)
+# (its own headers ask for the file as "speexdsp_config_types.h", with no folder: found only in speex/ itself. Windows
+# and macOS never read it)
+target_include_directories(speexdsp SYSTEM PUBLIC ${speexdsp_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/speexdsp/speex)
 target_compile_definitions(speexdsp PRIVATE FLOATING_POINT USE_KISS_FFT EXPORT=)
 if(MSVC)
     target_compile_options(speexdsp PRIVATE /w)

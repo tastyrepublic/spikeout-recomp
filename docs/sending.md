@@ -325,6 +325,33 @@ The dead way itself stays dead (no other route tried): a step of its own.
 The bench: a line's `cut=SEAT@FROM-TO` (nothing sent straight to that seat arrives) and `mtu=BYTES@FROM`, netbench's
 `--sent`, `--sent-most`, `--back`; the matrix's dead-pair, dead-out, dead-acks, dead-big and cut-short; unit tests "net pace".
 
+## A way gone dead, another tried (2026-12-16, issue 52's second problem)
+
+A player reached was sent to only where it had answered from (`send_peer`), so a way that died stayed dead for the rest
+of the game, even with the player's other addresses (its network's, its router's, its relay's) still open. Now
+(`Impl::routes`, kProtocol 22):
+
+- Lost: nothing heard from it for 1 s (`kLostAfter`); or heard, but none of our clocks come back in what it sends (in
+  play, where datagrams go both ways every frame: our way to it dead, its to us not); or nothing acknowledged (the pace's
+  stuck, above).
+- A round of small tests (kProbe) to each of its addresses, where it last sent from, and its public ones through our
+  relay; the game's own datagrams still go the old way meanwhile (copied to every route they would multiply the upload).
+  It answers each every way back to us: the way it came, where it sends to us, each of our addresses (its way back may
+  be the dead one). A round lasts 200 ms, or one and a half round trips, up to 800 ms.
+- At a round's end: the route in use answered, it stays (a slow line's late answers, not a dead one); else the first that
+  did, straight before through our relay. At most once in 2 s; the route left isn't tested again for 10 s.
+- The route chosen is kept (pinned): in a way dead one way only the other's datagrams still come the old way, and moving
+  back to it, as every datagram did before, would lose ours again. Tested anew if it is lost in turn.
+- Its pace measured anew on the new way (LinePace, the round trip's floor). The room page says "Reaching NAME another way"
+  where it had said "Trouble reaching"; the log file every step ("lost on its route", "its route moved from ... to ...").
+- On our relay, the straight routes are tested every 5 s and taken when one answers.
+- Players only: a spectator's path and the arcade link's as before. The 3 s drop as before: a route is found in about
+  1.2-1.8 s, inside it, so the host's way to a player can come back before it is let go.
+
+The bench: a line's `route=SEAT@FROM-TO` (only the way in use as the cut began; `cut=` now every address of that seat);
+net cases g44 (two players' way, both ways), g45 (the host's way to a player), g46 (one way only), both board modes; unit
+tests "a way gone dead in play" and "a way dead one way only".
+
 ## Order of work
 
 1. The line model and the bench (real time); today's sending measured through the matrix. DONE (above).

@@ -188,6 +188,54 @@ test("the list: waiting games first, then those in progress, the newest first in
 	for (const h of [...hosts, guest]) h.close();
 });
 
+test("a host back after its internet was gone: told who hosts its game now; its own entry replaced only with its key", async () => {
+	const come = async (name, build = "whose") => {
+		const p = await player();
+		p.send({ t: "hello", build, name });
+		await p.next("welcome");
+		return p;
+	};
+	const ask = async (p, key, session = "gam3") => {
+		p.send({ t: "whose", session, key });
+		return (await p.next("whose")).rooms;
+	};
+	const ann = await come("Ann"); // (its connection dead from here, the lobby not told)
+	ann.send({ t: "host", name: "Ann's room", seats: 3, public: true, session: "gam3", key: "annkey", port: 1, candidates: [] });
+	const { code } = await ann.next("hosted");
+	ann.send({ t: "update", taken: 3, started: true });
+
+	const back = await come("Ann"); // Ann again, over a new connection: nobody else has it
+	assert.deepEqual(await ask(back, "annkey"), []);
+	assert.equal((await ask(back, "")).length, 1); // (no key: that entry isn't known for its own)
+
+	const bo = await come("Bo"); // a player of it hosts it now; Ann's entry still there: another code
+	bo.send({ t: "host", name: "Bo", seats: 3, public: false, session: "gam3", key: "bokey", takeover: code, port: 1, candidates: [] });
+	const now = (await bo.next("hosted")).code;
+	assert.notEqual(now, code);
+	bo.send({ t: "update", taken: 2, started: true });
+	await new Promise((r) => setTimeout(r, 100));
+	const rooms = await ask(back, "annkey");
+	assert.deepEqual(rooms.map((r) => [r.code, r.taken, r.seats]), [[now, 2, 3]]);
+	assert.ok(rooms[0].ago >= 50 && rooms[0].ago < 5000);
+	assert.ok(!JSON.stringify(rooms).includes("bokey")); // (a key is told to nobody)
+	assert.deepEqual(await ask(await come("Cy", "other"), "annkey"), []); // (another build's: not these games)
+
+	const thief = await come("Di"); // its code with another key, or none: refused
+	thief.send({ t: "host", name: "Di", seats: 3, session: "gam3", key: "dikey", takeover: code, port: 1, candidates: [] });
+	assert.notEqual((await thief.next("hosted")).code, code);
+
+	back.send({ t: "host", name: "x", seats: 2, public: false, session: "gam3", key: "annkey", takeover: code, port: 1, candidates: [] });
+	assert.equal((await back.next("hosted")).code, code);
+	back.send({ t: "list" });
+	const mine = (await back.next("games")).games.filter((g) => g.code === code);
+	assert.equal(mine.length, 1); // (once, as it was)
+	assert.equal(mine[0].name, "Ann's room");
+	assert.equal(mine[0].seats, 3);
+	ann.send({ t: "update", taken: 1, started: true });
+	assert.equal((await ann.next("error")).why, "no game offered");
+	for (const p of [ann, back, bo, thief]) p.close();
+});
+
 test("a game in progress whose host goes: a player of it takes it over under its code; others can't", async () => {
 	const host = await player();
 	host.send({ t: "hello", build: "takeover", name: "Ann" });
@@ -222,6 +270,35 @@ test("a game in progress whose host goes: a player of it takes it over under its
 	guest.send({ t: "join", code, port: 1, candidates: [] });
 	assert.equal((await guest.next("joining")).session, "s3ss10n");
 	for (const p of [stranger, bo, guest]) p.close();
+});
+
+test("a waiting room whose host's connection closed: listed again under its code; never another room's", async () => {
+	const ann = await player();
+	ann.send({ t: "hello", build: "waits", name: "Ann" });
+	await ann.next("welcome");
+	ann.send({ t: "host", name: "Ann", seats: 3, public: true, session: "w41t", key: "annkey", port: 1, candidates: [] });
+	const { code } = await ann.next("hosted");
+
+	const bo = await player(); // (the code in use: a new one)
+	bo.send({ t: "hello", build: "waits", name: "Bo" });
+	await bo.next("welcome");
+	bo.send({ t: "host", name: "Bo", seats: 2, session: "b0", key: "bokey", takeover: code, port: 1, candidates: [] });
+	assert.notEqual((await bo.next("hosted")).code, code);
+	bo.close();
+
+	ann.close();
+	await new Promise((r) => setTimeout(r, 300));
+	const again = await player();
+	again.send({ t: "hello", build: "waits", name: "Ann" });
+	await again.next("welcome");
+	again.send({ t: "host", name: "Ann", seats: 3, public: true, session: "w41t", key: "annkey", takeover: code, port: 1, candidates: [] });
+	assert.equal((await again.next("hosted")).code, code);
+	const guest = await player();
+	guest.send({ t: "hello", build: "waits", name: "Ed" });
+	await guest.next("welcome");
+	guest.send({ t: "join", code, port: 1, candidates: [] });
+	assert.equal((await guest.next("joining")).session, "w41t");
+	for (const p of [again, guest]) p.close();
 });
 
 // Reports sent by the game itself (src/index.js): numbers as JSON, problem bundles only locked, the owner's list behind a

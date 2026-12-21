@@ -60,6 +60,7 @@ function TimeOutSeat($seat, $frame) {
 # so (too many of those, a lobby case, a seat-numbered time out past N) is skipped. Spectators kept as they are.
 function Resize($def, [int]$n) {
     if ($def.wait) { return $null } # (the lobby cases: their seats are what they test)
+    if ($def.least -and $n -lt $def.least) { return $null } # (a case needing that many players: g46's third is what it tests)
     $playing = @($def.m | Where-Object { -not $_.watch })
     $named = if ($def.want) { @($def.want.Keys) } else { @() }
     $plain = { param($x) $x.name -ne 'host' -and $x.at -le 20 -and $x.opts.Count -eq 0 -and $x.env.Count -eq 0 -and -not $x.kill -and -not $x.slowed -and -not $x.leaves -and $named -notcontains $x.name }
@@ -94,6 +95,7 @@ $far = @{ SPIKEOUT_TEST_LATENCY = '75'; SPIKEOUT_TEST_LATENCY_IN = '75' } # (150
 $slow = { param($from, $to) @{ SPIKEOUT_TEST_PLAY_MS = "${from}:25:${to}" } }
 $out6 = 6000 # (the out-of-play moment: every time out at 6,000, the continue screens from ~6,030)
 
+$moved = 'its route moved|answers on its route' # (a route lost: moved by its tests, or following the other's new way back)
 $cases = [ordered]@{
     # --- today's bugs, as regression tests
     'g13' = @{ m = @((M 'host' 0 (& $leave 5000)), (M 'p2' 4), (M 'p3' 20)) }                            # the host leaves (one board: the owner's hang)
@@ -206,6 +208,16 @@ $cases = [ordered]@{
     # coin there, with or without the pace's fix, until another way is tried)
     'g43e' = @{ want = @{ p2 = 'Reaching .+ again'; p3 = 'Reaching .+ again' };
                m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_LINE = 'cut=3@66-106' }), (M 'p3' 20 -Env @{ SPIKEOUT_TEST_LINE = 'cut=2@50-90' })) }
+    # --- a route gone dead in play, another of the player's addresses still open (issue 52's second problem: the same
+    # way kept for the rest of the game): its others tested and the game moved to one that answers (a line's route=:
+    # only the way in use as the cut began). Both board modes: on one board the two need each other's states too. Each side
+    # moved by its tests, or following the other's new way back (on one PC that comes from another address too).
+    'g44' = @{ want = @{ p2 = $moved; p3 = $moved };  # two players' way to each other, both ways
+               m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_LINE = 'route=3@66-106' }), (M 'p3' 20 -Env @{ SPIKEOUT_TEST_LINE = 'route=2@50-90' })) }
+    'g45' = @{ want = @{ host = $moved; p2 = $moved };  # the host's way to a player: it stays in
+               m = @((M 'host' 0 -Env @{ SPIKEOUT_TEST_LINE = 'route=2@70-110' }), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_LINE = 'route=1@66-106' }), (M 'p3' 20)) }
+    'g46' = @{ want = @{ p2 = 'its route moved' }; least = 3;  # dead one way only: p2 still hears p3, p3 hears nothing from p2
+               m = @((M 'host' 0), (M 'p2' 4 -Env @{ SPIKEOUT_TEST_LINE = 'route=3@66-106' }), (M 'p3' 20)) }
     # --- before the start (no --net-start-alone: the host waits for its seats)
     'g4'  = @{ wait = $true; seats = 3; m = @((M 'host' 0), (M 'p2' 3), (M 'p3' 5 -Kill 8 -Leaves), (M 'p4' 12)) }  # a joiner gone from the lobby
     'g8'  = @{ wait = $true; seats = 3; ends = $true; m = @((M 'host' 0 -Kill 8 -Leaves), (M 'p2' 3), (M 'p3' 5)) } # the host gone before the start: the room closes, nobody hangs
