@@ -191,6 +191,18 @@ constexpr bool kWholeScreenOnly = true;
 constexpr bool kTouchDevice = false;
 constexpr bool kWholeScreenOnly = false;
 #endif
+// The iPad: linked games by Arcade link only for now, its own cabinet and no other (the owner, 2026-12-21: network play,
+// every cabinet on every machine, was reported not to hold full speed there, an M4 too; the interpreter runs them all).
+// The menu offers neither Join nor Host a game, nor watching; the rest of network play is as it was, to be put back.
+// SPIKEOUT_TEST_ARCADE_ONLY=1: the same on a computer, to see it.
+bool arcade_link_only() {
+#ifdef SPIKEOUT_IOS
+    return true;
+#else
+    static const bool test = std::getenv("SPIKEOUT_TEST_ARCADE_ONLY") != nullptr;
+    return test;
+#endif
+}
 constexpr uint32_t kTurnLines = 8; // display lines a linked board runs before passing the turn on
 
 // The calling thread's name, for debuggers, crash dumps and per-thread measurements (Windows 10 1607 and later:
@@ -6677,22 +6689,26 @@ int main(int argc, char** argv) {
     };
     auto network_page = [&] {
         ui::MenuPage p{"Network play",
-                       "Each player on their own computer: every computer runs every cabinet, only the controls go between them.",
+                       arcade_link_only() ? "On iPad, play with others by Arcade link for now. Online play with every cabinet on "
+                                            "each device can't hold full speed on iPads yet."
+                                          : "Each player on their own computer: every computer runs every cabinet, only the "
+                                            "controls go between them.",
                        {}};
-        look_nearby(); // (so the games nearby are found by the time Join a game opens)
-        p.items.push_back({"Join a game", "Games on this network and on the internet, or one by its code.", {}, {},
+        const bool online = !arcade_link_only();
+        if (online) look_nearby(); // (so the games nearby are found by the time Join a game opens)
+        if (online) p.items.push_back({"Join a game", "Games on this network and on the internet, or one by its code.", {}, {},
                            [&] {
                                if (netgame) return to_room(); // (in a room already: that one)
                                internet_from = 0; // (the lobby's first games)
                                menu.push(join_page());
                            }});
-        p.items.push_back({"Host a game", "Offer a game on this network or on the internet.", {}, {}, [&] {
+        if (online) p.items.push_back({"Host a game", "Offer a game on this network or on the internet.", {}, {}, [&] {
                                if (netgame) return to_room(); // (in a room already)
                                menu.push(host_page());
                            }});
-        if (netgame || direct_room) p.items.erase(p.items.begin(), p.items.begin() + 2); // (in a room: no other until it's left)
+        if (netgame || direct_room) p.items.clear(); // (in a room: no other until it's left)
         if (!netgame)
-            p.items.insert(p.items.begin() + (direct_room ? 0 : 2),
+            p.items.insert(p.items.end(),
                            ui::MenuItem{"Arcade link",
                                         "The arcade's link, for friends very close (a LAN, or a few ms apart): each computer "
                                         "runs only its own cabinet.",
@@ -6768,7 +6784,9 @@ int main(int argc, char** argv) {
                                                       : s == Stage::failed ? "Failed" : "");
                                },
                                {}, [&] { menu.push(update_page()); }});
-        p.items.push_back({"Network play", netgame ? "The game you're in." : "Play with others, on this network or the internet.", {},
+        p.items.push_back({"Network play", netgame ? "The game you're in."
+                                           : arcade_link_only() ? "Play with friends close by: Arcade link."
+                                                                : "Play with others, on this network or the internet.", {},
                            {}, [&] {
                                menu.push(netgame ? lobby_page() : network_page());
                            }});
