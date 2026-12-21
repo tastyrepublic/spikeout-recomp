@@ -4074,7 +4074,11 @@ int main(int argc, char** argv) {
     std::atomic<bool> direct_busy{false};
     std::mutex direct_failed_lock;
     std::string direct_failed;
-    int direct_where = 0; // (hosting: 0 this network, 1 the internet listed, 2 the internet by its code only)
+    // (hosting: 0 this network, 1 the internet listed, 2 the internet by its code only. On an iPad the internet
+    // first: its own rooms are heard on the network (measured 2026-12-13), but whether an iPad hears another's isn't
+    // known (Apple's rules say no without the multicast permission, refused). Two on the same network still play
+    // straight over it: the lobby gives the joiner the host's address there too)
+    int direct_where = arcade_link_only() ? 1 : 0;
     std::unique_ptr<net::LobbyClient> direct_browser;
     std::vector<net::Json> direct_listed;
     std::string direct_closed_code; // (our last room's, closed: a list asked for before it closed still has it)
@@ -6622,8 +6626,11 @@ int main(int argc, char** argv) {
                            [&](int d) { direct_seats = std::clamp(direct_seats + d, 2, static_cast<int>(net::kDirectSeats)); }});
         if (net::LobbyClient::available())
             p.items.push_back({"Where",
-                               "This network: computers on your network find it (no internet needed). Internet (listed): in "
-                               "the lobby's Arcade link list. Internet (private): only by its code.",
+                               arcade_link_only()
+                                   ? "Internet (listed): in everyone's Arcade link list. Internet (private): only by its code. "
+                                     "This network: no internet needed, but other iPads may not see the room."
+                                   : "This network: computers on your network find it (no internet needed). Internet (listed): in "
+                                     "the lobby's Arcade link list. Internet (private): only by its code.",
                                [&] {
                                    return std::string(direct_where == 0 ? "This network" : direct_where == 1 ? "Internet (listed)"
                                                                                                              : "Internet (private)");

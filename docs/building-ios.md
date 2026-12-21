@@ -47,8 +47,12 @@ TestFlight.
   publishes it at https://curl.se/ca/cacert.pem; iOS gives apps no file of them). Refresh it now and then. Tried on
   Windows with the same option (2026-12-08): GitHub and the lobby reached, a connection without the list refused.
   The update check is off on iOS.
+- **Linked games are by Arcade link only for now** (the owner, 2026-12-21; `arcade_link_only()` in tools/spikeout.cpp):
+  players reported that online play, every cabinet run on each device, can't hold full speed even on an M4. Join a game,
+  Host a game and so watching are not in the menu. Rooms are on the internet (listed) unless changed: an iPad's rooms
+  on its own network are heard by others (measured 2026-12-13), but an iPad hearing them is untested. On a computer: `SPIKEOUT_TEST_ARCADE_ONLY=1` shows the menu this way.
 - **Not yet:**
-  - finding LAN games: it needs Apple's multicast entitlement (`com.apple.developer.networking.multicast`), asked
+  - finding LAN games for sure (untested; Apple refused the entitlement, 2026-12-12): it needs Apple's multicast entitlement (`com.apple.developer.networking.multicast`), asked
     for on Apple's site (https://developer.apple.com/contact/request/networking-multicast) and, once granted, added
     to the app's identifier, its profile and an entitlements file;
   - the in-game update (TestFlight and the App Store update the app);
