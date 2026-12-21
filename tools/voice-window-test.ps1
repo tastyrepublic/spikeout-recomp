@@ -33,6 +33,7 @@ function Start-Window($d, $name, $envs) {
     $p = Start-Process "$d\spikeout.exe" -ArgumentList @($roms, '--frames', "$frames") -WorkingDirectory $d `
         -RedirectStandardOutput "$d\out.txt" -RedirectStandardError "$d\err.txt" -PassThru
     foreach ($k in $envs.Keys) { Remove-Item "Env:$k" }
+    $null = $p.Handle # (kept: without it ExitCode is empty once it has ended)
     return $p
 }
 
@@ -61,6 +62,8 @@ foreach ($case in 'net', 'direct') {
         $failed += "$case (didn't end)"; continue
     }
     $why = @()
+    # (a crash as it closed, after "closed normally" in its log: seen only by its exit code, 2026-12-21)
+    foreach ($p in $h, $j) { if ($p.ExitCode -ne 0) { $why += "a window ended with $($p.ExitCode)" } }
     $why += @(& "$PSScriptRoot/faults-check.ps1" -Files (Get-ChildItem "$hd\*.txt", "$jd\*.txt" | ForEach-Object FullName))
     foreach ($side in 'host', 'join') {
         $wav = "$out\$case-heard-$side.wav"

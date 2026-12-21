@@ -70,6 +70,7 @@ foreach ($case in $cases.Keys) {
     if ($c.env) { foreach ($k in $c.env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $c.env[$k] } }
     $w = Start-Process "$d\spikeout.exe" -ArgumentList (@($roms, '--frames', "$Frames") + $(if ($c.opts) { $c.opts } else { @() })) -WorkingDirectory $d `
         -RedirectStandardOutput "$d\window.txt" -RedirectStandardError "$d\window.err" -PassThru
+    $null = $w.Handle # (kept: without it ExitCode is empty once it has ended)
     Remove-Item Env:SPIKEOUT_MENU_KEYS, Env:SPIKEOUT_TEST_BOT, Env:SPIKEOUT_NET_DEBUG -ErrorAction SilentlyContinue
     if ($c.env) { foreach ($k in $c.env.Keys) { if ($null -eq $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $saved[$k] } } }
     $start = Get-Date
@@ -101,6 +102,8 @@ foreach ($case in $cases.Keys) {
     # LAN rollback deferred), so every machine stands until the drop: docs/netplay.md, a vanish in a no-rollback game)
     $hold = if ($case -in 'w6k', 'w4v') { 3600 } else { 1000 }
     if ($hw -and [int]$hw.Matches[0].Groups[1].Value -gt $hold) { $why += "host: waited $($hw.Matches[0].Groups[1].Value) ms for inputs" }
+    # (a crash as it closed, after "closed normally" in its log: seen only by its exit code, 2026-12-21)
+    if ($case -ne 'w6k' -and $w.ExitCode -ne 0) { $why += "window: ended with $($w.ExitCode)" }
     if (-not $c.ends) {
         if (-not ($wl | Select-String 'network game, seat' -Quiet)) { $why += 'window: never played' }
         if ($wl | Select-String 'differs from seat' | Where-Object { -not $poked -or $_.Line -notmatch 'at frame 2400\b' }) { $why += 'window: out of step (a board differed)' }

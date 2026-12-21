@@ -36,9 +36,12 @@ public:
         voices_ = SDL_CreateAudioStream(&voice, &game);
         played_ = SDL_CreateAudioStream(&game, &voice);
     }
-    ~VoiceTap() {
-        if (voices_) SDL_DestroyAudioStream(voices_);
-        if (played_) SDL_DestroyAudioStream(played_);
+    ~VoiceTap() { release(); }
+    // Its SDL streams let go: before SDL_Quit, which frees every one itself (freed again after it, the program crashed
+    // each time it closed, 2026-12-15 to 21), and once the audio thread has gone.
+    void release() {
+        if (voices_) SDL_DestroyAudioStream(std::exchange(voices_, nullptr));
+        if (played_) SDL_DestroyAudioStream(std::exchange(played_, nullptr));
     }
     VoiceTap(const VoiceTap&) = delete;
     VoiceTap& operator=(const VoiceTap&) = delete;
@@ -154,6 +157,7 @@ public:
             f.write(reinterpret_cast<const char*>(test_out_.data()), static_cast<std::streamsize>(bytes));
         }
     }
+    void release() { close_mic(), tap_ = nullptr; } // (before SDL_Quit, as VoiceTap's)
     VoiceChat(const VoiceChat&) = delete;
     VoiceChat& operator=(const VoiceChat&) = delete;
 
@@ -348,7 +352,8 @@ public:
     MicTest() = default;
     MicTest(const MicTest&) = delete;
     MicTest& operator=(const MicTest&) = delete;
-    ~MicTest() {
+    ~MicTest() { release(); }
+    void release() { // (before SDL_Quit, as VoiceTap's)
         update(false, false, false, 100);
         if (opening_.valid()) close(opening_.get());
     }

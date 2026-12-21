@@ -9249,6 +9249,7 @@ int main(int argc, char** argv) {
     browser.reset();
     direct_browser.reset(); // (the arcade link rooms' list: as network play's, open until the window closes)
     sound.reset();
+    mic_test.release(), voice_chat.release(), voice_tap.release(); // (their streams, before SDL_Quit frees them itself)
     for (SDL_Gamepad* pad : gamepads) SDL_CloseGamepad(pad);
 #ifdef SPIKEOUT_GPU
     if (presenter) presenter->overlay = nullptr, presenter->presented = nullptr; // (none without a GPU: SDL's renderer)
