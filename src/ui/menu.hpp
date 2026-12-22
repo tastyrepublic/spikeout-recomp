@@ -167,6 +167,7 @@ struct TouchDisc {
     std::string label;
     bool down = false;
     float font = 0; // the label's size in pixels (0: from the radius)
+    bool mic = false; // the microphone's picture in place of the label (Talk)
 };
 
 class Menu {

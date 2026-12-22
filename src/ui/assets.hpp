@@ -24,6 +24,8 @@ extern const Asset platforms_png, platforms_rcss;
 // A touch screen's buttons (ui::Menu::set_touch): a white disc and two rings (5% and 10% of the radius), edges
 // smoothed (made once, 256 x 256), tinted as drawn: RmlUi's own round borders have no smoothing
 extern const Asset touch_disc_png, touch_ring_png, touch_ring_thick_png;
+// Its Talk button's microphone (the seat list's, larger: tools/platform_icons.cpp), white, 128 x 128
+extern const Asset touch_mic_png;
 // The iPad's own screen while the game is on a monitor (ui::Menu::set_pad): the owner's "B, fire glow" (2026-12-13),
 // made by assets/ui/pad-art.html: the metal with the glow, the app icon's letters, and the metal buttons (each disc's
 // radius 130 of its picture's 400 x 400, its shadow round it)

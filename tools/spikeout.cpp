@@ -7670,7 +7670,7 @@ int main(int argc, char** argv) {
             std::vector<ui::TouchDisc> discs;
             if (any && !menu.is_open())
                 for (const auto& d : touch.view(!set && !editing))
-                    discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down, d.font});
+                    discs.push_back({d.x, d.y, d.r, static_cast<ui::TouchDisc::Kind>(d.kind), d.label, d.down, d.font, d.mic});
             if (external.window()) menu.set_pad_controls(discs, !set && !editing); // (a controller: nearly dark)
             else menu.set_touch(discs);
             // (Done: the arrangement kept, back to the Controls page it came from)

@@ -39,6 +39,7 @@ public:
         std::string label;
         bool down = false;
         float font = 0; // the label's size in pixels (0: from the radius)
+        bool mic = false; // the microphone's picture in place of the label (Talk)
     };
 
     // The window's size in pixels, its safe area in pixels (the part no corner, camera or home bar covers), and its
@@ -117,7 +118,7 @@ public:
         }
         // Talk (team voice, held to talk: the owner, 2026-12-15): as Coin and Start, left of Coin wherever Coin is (no
         // place of its own to arrange); above it where the screen's edge leaves no room on its left
-        talk_ = {small_[0].x - 64 * dp_, small_[0].y, small_[0].r, kSmall, "TALK", false};
+        talk_ = {small_[0].x - 64 * dp_, small_[0].y, small_[0].r, kSmall, "TALK", false, 0, true};
         if (talk_.x - talk_.r < safe.x) talk_.x = small_[0].x, talk_.y = small_[0].y - 64 * dp_;
         // arranging: the bar at the top (the sizes, Reset, Done) and a line saying what to do
         // (the bar centred: from cx - 306 dp to cx + 305 dp, the same margin either side)

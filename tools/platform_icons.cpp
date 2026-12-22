@@ -5,7 +5,8 @@
 // squares; Linux: a flat penguin, its belly and beak cut out (the owner's choice: the line art Tux too thin at
 // this size). Each drawn 4 x 4 times finer and averaged (smooth edges).
 //
-//   platform_icons OUT.png
+//   platform_icons OUT.png [MIC.png]
+// MIC.png (assets/ui/touch-mic.png): the microphone alone, plain white, 128 x 128, for the touch screen's Talk button.
 #include "png_write.hpp"
 
 #include <algorithm>
@@ -309,5 +310,18 @@ int main(int argc, char** argv) {
     }
     if (!tools::write_png(argv[1], out, static_cast<uint32_t>(w), static_cast<uint32_t>(h), true)) return 1;
     std::printf("%s: %d icons, %d x %d\n", argv[1], kIcons, w, h);
+    if (argc > 2) {
+        constexpr int kBig = 128; // (the drawing's 24 high: 5 a unit, 4 pixels free round it)
+        std::vector<uint32_t> mic(static_cast<std::size_t>(kBig) * kBig, 0);
+        for (int py = 0; py < kBig; ++py)
+            for (int px = 0; px < kBig; ++px) {
+                int n = 0;
+                for (int sy = 0; sy < kFine; ++sy)
+                    for (int sx = 0; sx < kFine; ++sx) n += microphone((px + (sx + 0.5) / kFine - 4) / 5, (py + (sy + 0.5) / kFine - 4) / 5, false) > 0;
+                mic[static_cast<std::size_t>(py) * kBig + px] = static_cast<uint32_t>(n * 255 / (kFine * kFine)) << 24 | (n ? 0xFFFFFFu : 0u);
+            }
+        if (!tools::write_png(argv[2], mic, kBig, kBig, true)) return 1;
+        std::printf("%s: the microphone, %d x %d\n", argv[2], kBig, kBig);
+    }
     return 0;
 }

@@ -604,6 +604,7 @@ if(SPIKEOUT_GPU)
                   font_semibold:fonts/BarlowCondensed-SemiBold.ttf font_bold_italic:fonts/BarlowCondensed-BoldItalic.ttf
                   flags_png:ui/flags.png flags_rcss:ui/flags.rcss platforms_png:ui/platforms.png platforms_rcss:ui/platforms.rcss
                   touch_disc_png:ui/touch-disc.png touch_ring_png:ui/touch-ring.png touch_ring_thick_png:ui/touch-ring-thick.png
+                  touch_mic_png:ui/touch-mic.png
                   pad_fire_png:ui/pad-fire.png pad_logo_png:ui/pad-logo.png pad_button_png:ui/pad-button.png
                   pad_button_down_png:ui/pad-button-down.png pad_base_png:ui/pad-base.png pad_pause_png:ui/pad-pause.png
                   controller_db:controllers/gamecontrollerdb.txt)

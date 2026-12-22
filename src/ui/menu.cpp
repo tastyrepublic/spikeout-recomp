@@ -81,6 +81,7 @@ struct AssetFiles : Rml::FileInterface {
         else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-disc.png") == 0) f->asset = &assets::touch_disc_png;
         else if (path.size() >= 14 && path.compare(path.size() - 14, 14, "touch-ring.png") == 0) f->asset = &assets::touch_ring_png;
         else if (path.size() >= 20 && path.compare(path.size() - 20, 20, "touch-ring-thick.png") == 0) f->asset = &assets::touch_ring_thick_png;
+        else if (path.size() >= 13 && path.compare(path.size() - 13, 13, "touch-mic.png") == 0) f->asset = &assets::touch_mic_png;
         else if (const Asset* a = pad_picture(path)) f->asset = a;
         else if (!(f->file = open_utf8(path))) return delete f, 0;
         return reinterpret_cast<Rml::FileHandle>(f);
@@ -414,6 +415,7 @@ bool Menu::init(SDL_GPUDevice* device, SDL_Window* window) {
         ".btn.down .f { image-color: #ff7a2ed0; } .btn.down .r { image-color: #ffffff; } .btn.down { color: #ffffff; } "
         ".small .f { image-color: #10131a80; } .small .r { image-color: #ffffff80; } .small { color: #ffffffc0; } "
         ".small.down .f { image-color: #ff7a2ed0; } .small.down { color: #ffffff; } "
+        ".m { image-color: #ffffffc0; } .down .m { image-color: #ffffff; } "
         ".base .f { image-color: #ffffff14; } .base .r { image-color: #ffffff50; } "
         ".base.down .f { image-color: #ffffff22; } .base.down .r { image-color: #ffffff80; } "
         ".knob .f { image-color: #ffffff40; } .knob .r { image-color: #ffffff90; } "
@@ -463,6 +465,10 @@ void Menu::set_touch(const std::vector<TouchDisc>& discs) {
             rml += "<div class=\"bar\" style=\"left: " + px(side / 2 - gap / 2 - bw) + "; top: " + px(top) + "; width: " + px(bw) +
                    "; height: " + px(bh) + ";\"></div><div class=\"bar\" style=\"left: " + px(side / 2 + gap / 2) + "; top: " +
                    px(top) + "; width: " + px(bw) + "; height: " + px(bh) + ";\"></div>";
+        } else if (d.mic) {
+            const float m = d.r * 1.05f;
+            rml += "<img class=\"m\" src=\"touch-mic.png\" style=\"left: " + px(d.r - m / 2) + "; top: " + px(d.r - m / 2) + "; width: " +
+                   px(m) + "; height: " + px(m) + ";\"/>";
         } else if (!d.label.empty()) {
             rml += "<div class=\"t\" style=\"height: " + px(side) + "; line-height: " + px(side) + "; font-size: " +
                    px(d.font > 0 ? d.font : d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
@@ -557,6 +563,9 @@ void Menu::set_pad_controls(const std::vector<TouchDisc>& discs, bool dim) {
             const float bw = d.r * 0.2f, bh = d.r * 0.8f, gap = d.r * 0.18f, top = (side - bh) / 2;
             rml += "<div class=\"bar\" style=\"" + box(d.r - gap / 2 - bw, top, bw, bh) + "\"></div><div class=\"bar\" style=\"" +
                    box(d.r + gap / 2, top, bw, bh) + "\"></div>";
+        } else if (d.mic) {
+            const float m = d.r * 1.05f;
+            rml += "<img src=\"touch-mic.png\" style=\"" + box(d.r - m / 2, d.r - m / 2, m, m) + "\"/>";
         } else if (!d.label.empty()) {
             rml += "<div class=\"t\" style=\"height: " + px(side) + "; line-height: " + px(side) + "; font-size: " +
                    px(d.font > 0 ? d.font : d.r * (d.kind == TouchDisc::small ? 0.5f : 0.42f)) + ";\">" + escape(d.label) + "</div>";
