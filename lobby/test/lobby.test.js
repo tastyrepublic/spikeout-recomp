@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORT = 8790;
+const HOST_GONE = 8000; // (90 s live; longer here than any other test leaves a host silent)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let dev;
 
 before(async () => {
-	dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--var", "ADMIN_TOKEN:test-admin", "--var", "REPORTS_KEPT:6000000", "--var", "REPORTS_A_MONTH:40", "--persist-to", join(tmpdir(), `spikeout-lobby-test-${Date.now()}`)], {
+	dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--var", "ADMIN_TOKEN:test-admin", "--var", `HOST_GONE:${HOST_GONE}`, "--var", "REPORTS_KEPT:6000000", "--var", "REPORTS_A_MONTH:40", "--persist-to", join(tmpdir(), `spikeout-lobby-test-${Date.now()}`)], {
 		cwd: new URL("..", import.meta.url),
 		shell: true,
 		stdio: ["ignore", "pipe", "pipe"],
@@ -137,6 +139,14 @@ test("a public game listed (in progress too, while a cabinet is empty), joined b
 	guest.send({ t: "join", code, port: 1, candidates: [], watch: true }); // a spectator: yes
 	assert.equal((await guest.next("joining")).session, "abcdef");
 	assert.equal((await host.next("joiner")).watch, true);
+
+	// Its addresses again (a relay it had none of at first): the next joiner is given them; an update without them keeps them.
+	host.send({ t: "update", taken: 1, started: true, port: 47000, candidates: ["10.0.0.5:47000", "198.51.100.9:50123", "nonsense"] });
+	host.send({ t: "update", taken: 1, started: true });
+	guest.send({ t: "join", code, port: 1, candidates: [] });
+	const later = (await guest.next("joining")).candidates;
+	assert.ok(later.includes("198.51.100.9:50123") && later.includes("10.0.0.5:47000") && !later.includes("nonsense"));
+	await host.next("joiner");
 
 	guest.send("ping");
 	await guest.next("pong");
@@ -299,6 +309,62 @@ test("a waiting room whose host's connection closed: listed again under its code
 	guest.send({ t: "join", code, port: 1, candidates: [] });
 	assert.equal((await guest.next("joining")).session, "w41t");
 	for (const p of [again, guest]) p.close();
+});
+
+test("a host not heard from: its game hidden, a join told so; its next word shows it again; a ping is enough to stay", async () => {
+	const come = async (name, build = "gone") => {
+		const p = await player();
+		p.send({ t: "hello", build, name });
+		await p.next("welcome");
+		return p;
+	};
+	const host = async (p, session, more = {}) => {
+		p.send({ t: "host", name: session, seats: 3, public: true, session, key: session + "key", port: 1, candidates: [], ...more });
+		return (await p.next("hosted")).code;
+	};
+	const ed = await come("Ed");
+	const listed = async () => {
+		ed.send({ t: "list" });
+		return (await ed.next("games")).games.map((g) => g.name).sort();
+	};
+	const silent = await come("Ann"), pinging = await come("Bo"), telling = await come("Cy"), playing = await come("Di");
+	const silentCode = await host(silent, "silent"), pingingCode = await host(pinging, "pinging");
+	await host(telling, "telling");
+	const playingCode = await host(playing, "playing");
+	playing.send({ t: "update", taken: 2, started: true });
+	assert.deepEqual(await listed(), ["pinging", "playing", "silent", "telling"]);
+
+	// (long enough for the lobby to sleep between two looks, 10 s with nothing but pings: the pings' time is kept)
+	for (let t = 0; t < 7; ++t) {
+		await sleep(2000);
+		pinging.send("ping");
+	}
+	assert.deepEqual(await listed(), ["pinging"]);
+	telling.send({ t: "update", taken: 2, started: false }); // (any word, not a ping alone)
+	await sleep(200);
+	assert.deepEqual(await listed(), ["pinging", "telling"]);
+
+	ed.send({ t: "join", code: silentCode, port: 1, candidates: [] });
+	assert.match((await ed.next("error")).why, /host has gone/);
+	ed.send({ t: "join", code: pingingCode, port: 1, candidates: [] });
+	assert.equal((await ed.next("joining")).session, "pinging");
+
+	silent.send("ping"); // (its internet back: as it was)
+	await silent.next("pong");
+	assert.deepEqual(await listed(), ["pinging", "silent", "telling"]);
+	ed.send({ t: "join", code: silentCode, port: 1, candidates: [] });
+	assert.equal((await ed.next("joining")).session, "silent");
+	assert.equal((await silent.next("joiner")).name, "Ed");
+
+	// The game in progress of a host gone: a player of it hosts it under its code; nobody else.
+	const thief = await come("Fy");
+	assert.notEqual(await host(thief, "other", { takeover: playingCode }), playingCode);
+	const gus = await come("Gus");
+	assert.equal(await host(gus, "playing", { key: "guskey", name: "Gus", takeover: playingCode }), playingCode);
+	ed.send({ t: "join", code: playingCode, port: 1, candidates: [] });
+	assert.equal((await ed.next("joining")).name, "playing"); // (the room's name, as it was)
+	assert.equal((await gus.next("joiner")).name, "Ed");
+	for (const p of [ed, silent, pinging, telling, playing, thief, gus]) p.close();
 });
 
 // Reports sent by the game itself (src/index.js): numbers as JSON, problem bundles only locked, the owner's list behind a

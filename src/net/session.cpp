@@ -386,6 +386,11 @@ struct Session::Impl {
             w.u16(static_cast<uint16_t>(s == my_seat ? 0 : peers[s].present && peers[s].rtt >= 0 ? std::min(peers[s].rtt, 30000) : -1));
         w.u8(kMaxSeats); // (and each seat's jitter here, measured)
         for (uint8_t s = 0; s < kMaxSeats; ++s) w.u16(static_cast<uint16_t>(my_status.jitter[s]));
+        uint8_t relayed = 0; // (and the seats reached through our own relay: there we look like any address on the internet)
+        for (uint8_t s = 0; s < kMaxSeats; ++s)
+            if (s != my_seat && peers[s].present && peers[s].reached && peers[s].address.relayed) relayed = static_cast<uint8_t>(relayed | 1u << s);
+        w.u8(relayed);
+        if (turn && turn->relayed()) w.u32(turn->relayed()->ip), w.u16(turn->relayed()->port); // (it may have come after we joined)
         send_all(w.out);
         status_sent = Clock::now();
     }
@@ -414,6 +419,51 @@ struct Session::Impl {
     std::vector<CountrySaid> countries_said;
     Clock::time_point last_punch{};
     Clock::time_point last_join{}, last_beacon{};
+    // Joining or watching, not let in yet: since when, how many times asked, and where the host's punches came from (it
+    // opens its router to us as the lobby tells it of us). They may be the only way back: a strict router uses another
+    // port for each address it sends to, so the lobby's address of it leads nowhere (issue 52: every punch came, through
+    // our relay, and nothing was sent back that way).
+    static constexpr std::chrono::milliseconds kAskRelayAfter{2000}; // (a straight answer first: a spectator stays on the way that let it in)
+    Clock::time_point join_since{};
+    uint64_t join_asked = 0, join_asked_relay = 0, knocks = 0, knocks_relay = 0;
+    std::vector<Address> knocked;
+    bool waiting_to_join() const { return joining && !is_host && !leaving && my_seat == kNoSeat && my_watch == kNoSeat; }
+    void on_knock(const Address& from) {
+        ++(from.relayed ? knocks_relay : knocks);
+        if (knocked.size() < 8 && std::find(knocked.begin(), knocked.end(), from) == knocked.end()) {
+            knocked.push_back(from);
+            if (!from.relayed) last_join = Clock::time_point{}; // (asked there at once)
+        }
+    }
+    void ask_to_join(Clock::time_point now) {
+        if (join_since == Clock::time_point{}) join_since = now;
+        last_join = now, ++join_asked; // (to every address the host may be at: the first to answer is where it is)
+        Writer w = header(kJoin, session, kNoSeat);
+        w.u64(build), w.u64(player_id()), w.str(my_name);
+        put_addresses(w, my_candidates());
+        w.u8(watch_mode ? 1 : 0);
+        std::vector<Address> asked;
+        const auto ask = [&](const Address& a) {
+            if (std::find(asked.begin(), asked.end(), a) != asked.end()) return;
+            asked.push_back(a), send(a, w);
+        };
+        ask(host_address);
+        for (const Address& a : host_candidates) ask(a);
+        for (const Address& a : knocked)
+            if (!a.relayed) ask(a);
+        if (now - join_since < kAskRelayAfter || !turn || !turn->relayed()) return;
+        ++join_asked_relay;
+        for (const Address& a : knocked)
+            if (a.relayed) ask(a);
+        for (const Address& a : host_candidates)
+            if (!private_address(a.ip)) ask(Address{a.ip, a.port, true});
+    }
+    // Which ways were tried, for the log (no addresses): "asked 38 times straight, 33 through our relay; ..."
+    std::string join_text() const {
+        return "asked " + std::to_string(join_asked) + " times straight, " + std::to_string(join_asked_relay) + " through our relay" +
+               (turn ? turn->relayed() ? "" : " (it gave us no address)" : " (none)") + "; the host's own packets here: " +
+               std::to_string(knocks) + " straight, " + std::to_string(knocks_relay) + " through our relay";
+    }
     std::vector<Address> beacon_targets; // (the host: every network's broadcast address)
     Announcing announcing;
     bool in_beacon = false;
@@ -446,6 +496,7 @@ struct Session::Impl {
         Clock::time_point their_time_at{};
         int rtt = -1;
         std::vector<Address> candidates; // where it may be reached (tried until it answers)
+        Address relay_at;                // (its relay's address as it last said: kStatus; one of them)
         bool reached = false;
         Clock::time_point direct_heard{}; // (last heard not through our relay)
         bool wants_state = false;         // (the host: it waits for every board's state)
@@ -1825,6 +1876,7 @@ struct Session::Impl {
         const uint8_t type = r.u8();
         const uint64_t sess = r.u64();
         const uint8_t from = r.u8();
+        if (r.ok() && type == kPunch && sess == session && waiting_to_join()) on_knock(d.from);
         if (!r.ok() || type == kBeacon || type == kPunch) return;
         if (type == kJoin) {
             if (is_host && sess == session) on_join(d.from, r);
@@ -1861,7 +1913,8 @@ struct Session::Impl {
         // every board's state each time, 2026-11-26, the owner's windows; tools/spectate-tests.ps1 leave-late)
         const bool asked_host = watch_mode && my_watch == kNoSeat && type == kReliable &&
                                 (d.from.same_place(host_address) ||
-                                 std::any_of(host_candidates.begin(), host_candidates.end(), [&](const Address& a) { return d.from.same_place(a); }));
+                                 std::any_of(host_candidates.begin(), host_candidates.end(), [&](const Address& a) { return d.from.same_place(a); }) ||
+                                 std::any_of(knocked.begin(), knocked.end(), [&](const Address& a) { return d.from.same_place(a); }));
         if (watch_mode && from != host_seat && !(type == kReliable && my_watch != kNoSeat) && !asked_host) return;
         Peer& p = peers[from];
         if (Clock::now() < gone_until[from] && !p.dropped &&
@@ -2259,6 +2312,7 @@ struct Session::Impl {
                 seats = r.u8();
                 late = r.u8() != 0;
                 log("joined " + game_name + ", seat " + std::to_string(my_seat + 1) + (late ? " (the game in progress)" : ""));
+                if (join_asked_relay) log("let in late: " + join_text());
                 Writer c; // our cabinet, for every machine to start our board from
                 c.u8(kCabinet), c.bytes(my_eeprom), c.bytes(my_backup);
                 send_reliable(host_seat, c.out);
@@ -2279,6 +2333,7 @@ struct Session::Impl {
                     my_watch = id, seats = n, late = on, host_seat = from;
                     watch_since = Clock::now(), watch_told = watch_since;
                     log("watching " + game_name + (on ? " (the game in progress): the host let us in" : ""));
+                    if (join_asked_relay) log("let in late: " + join_text());
                 } else if (from != host_seat) {
                     log("the host left: watching through " + (peers[from].name.empty() ? "seat " + std::to_string(from + 1) : peers[from].name));
                     peers[host_seat] = Peer{};
@@ -2318,6 +2373,8 @@ struct Session::Impl {
                     if (p.present && !was) said_bye[s] = false, gone_name[s].clear(), parting_seen[s] = false, parting_end[s] = false;
                     for (const Address& a : where) permit(a);
                     p.candidates = std::move(where);
+                    if (p.relay_at.ip && std::find(p.candidates.begin(), p.candidates.end(), p.relay_at) == p.candidates.end())
+                        p.candidates.push_back(p.relay_at); // (its own word of it, maybe newer than the host's)
                 }
             }
             break;
@@ -2469,8 +2526,19 @@ struct Session::Impl {
                     const auto ms = static_cast<int16_t>(r.u16());
                     if (k < kMaxSeats) s.jitter[k] = ms;
                 }
+                if (r.ok() && r.left() > 0) s.relayed = r.u8();
             }
+            Address relay_at;
+            if (r.ok() && r.left() >= 6) relay_at.ip = r.u32(), relay_at.port = r.u16();
             if (!r.ok() || from >= seats) break;
+            if (Peer& p = peers[from]; relay_at.ip && relay_at.port && !(p.relay_at == relay_at)) {
+                // (its relay's address: another way to it, for our routes and for those the host tells of it)
+                std::erase(p.candidates, p.relay_at);
+                p.relay_at = relay_at;
+                if (std::find(p.candidates.begin(), p.candidates.end(), relay_at) == p.candidates.end()) p.candidates.push_back(relay_at);
+                permit(relay_at);
+                detail(who_is(from) + " can be reached through its relay");
+            }
             // (a joiner too slow to meet the room watching it, its seat kept: said here as it starts and ends, the
             // window's notices and seat list from SeatView)
             if (s.watching != peers[from].status.watching) {
@@ -3183,16 +3251,7 @@ struct Session::Impl {
                 log("heard from the room again: it goes on here");
             }
             if (is_host && !leaving && !lost_all && now - last_beacon > kBeaconEvery) beacon(now);
-            if (joining && my_seat == kNoSeat && my_watch == kNoSeat && !leaving && now - last_join > kJoinRetry) {
-                last_join = now; // (to every address the host may be at: the first to answer is where it is)
-                Writer w = header(kJoin, session, kNoSeat);
-                w.u64(build), w.u64(player_id()), w.str(my_name);
-                put_addresses(w, my_candidates());
-                w.u8(watch_mode ? 1 : 0);
-                send(host_address, w);
-                for (const Address& a : host_candidates)
-                    if (!a.same_place(host_address)) send(a, w);
-            }
+            if (waiting_to_join() && now - last_join > kJoinRetry) ask_to_join(now);
             // Routers opened to players joining, our address asked of STUN, the relay kept.
             if (!punches.empty() && now - last_punch > std::chrono::milliseconds(200)) {
                 last_punch = now;
@@ -4012,6 +4071,12 @@ void Session::set_difficulty(uint8_t difficulty) {
     impl_->difficulty = difficulty;
 }
 
+Session::JoinTries Session::join_tries() const {
+    const Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    return {m.knocks + m.knocks_relay > 0, m.join_text()};
+}
+
 bool Session::greeted() const {
     std::lock_guard guard(impl_->lock);
     return impl_->is_host || impl_->my_seat != kNoSeat || impl_->my_watch != kNoSeat;
@@ -4217,7 +4282,37 @@ void Session::use_relay(const std::vector<Address>& turn_servers, const std::str
         m.permit(p.address);
         for (const Address& a : p.candidates) m.permit(a);
     }
+    for (const auto& v : m.watchers) {
+        if (!v.present) continue;
+        m.permit(v.address);
+        for (const Address& a : v.candidates) m.permit(a);
+    }
     for (const Address& a : m.host_candidates) m.permit(a);
+    for (const Address& a : m.knocked) m.permit(a);
+    for (const Impl::Punch& p : m.punches) // (players on their way in)
+        for (const Address& a : p.to) m.permit(a);
+}
+
+std::string Session::relay_error() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->turn && impl_->turn->failed() ? impl_->turn->error() : std::string();
+}
+
+bool Session::relay_asked() const {
+    std::lock_guard guard(impl_->lock);
+    return impl_->turn && !impl_->turn->failed() && !impl_->turn->relayed();
+}
+
+void Session::host_at(const std::vector<Address>& addresses) {
+    Impl& m = *impl_;
+    std::lock_guard guard(m.lock);
+    if (!m.waiting_to_join()) return;
+    for (const Address& a : addresses) {
+        m.permit(a);
+        if (std::find(m.host_candidates.begin(), m.host_candidates.end(), a) == m.host_candidates.end() && m.host_candidates.size() < 16)
+            m.host_candidates.push_back(a);
+    }
+    m.last_join = Clock::time_point{}; // (asked at once)
 }
 
 std::optional<Address> Session::relay_address() const {
@@ -4299,7 +4394,8 @@ Session::SeatView Session::Impl::view(uint8_t s) const {
         // (a parting player's cabinet open from its last frame on (kParting) but still playing here until its goodbye)
         v.state = cab.open && !cab.until && !parting_seen[s] ? State::joining : State::playing;
         if (p.reached)
-            v.link = p.address.relayed               ? SeatView::Link::relay
+            v.link = p.address.relayed || (my_seat < kMaxSeats && !private_address(p.address.ip) && (p.status.relayed >> my_seat & 1))
+                         ? SeatView::Link::relay
                      : private_address(p.address.ip) ? SeatView::Link::lan
                                                      : SeatView::Link::direct;
         // (direct to our own public address: two PCs behind one router, met through the lobby: the router's loop-back)

@@ -8,6 +8,7 @@
 #include "net/stun.hpp"
 #include "net/update.hpp"
 #include "../tools/listing_check.hpp"
+#include "../tools/relay_keeper.hpp"
 #include "../tools/room_return.hpp"
 
 #include <atomic>
@@ -506,6 +507,275 @@ TEST_CASE("net session: a way gone dead in play, another of the player's address
 }
 TEST_CASE("net session: a way dead one way only (ours to it), another taken; its own to us kept") {
     route_lost_case(false);
+}
+
+// A relay (TURN) on this machine, for one player: its allocation given at once, what comes to the relayed address passed
+// on to the player, the player's Send indications passed on from there. (Permissions granted and not checked.)
+class LocalRelay {
+public:
+    LocalRelay() {
+        ok_ = server_.open(0) && outside_.open(0);
+        thread_ = std::thread([this] {
+            while (!stop_) {
+                while (auto d = server_.receive()) from_player(*d);
+                while (auto d = outside_.receive()) {
+                    ++in_;
+                    std::vector<uint8_t> m = header(0x0017, stun::new_transaction());
+                    attribute(m, 0x0012, coded(d->from)), attribute(m, 0x0013, d->data);
+                    server_.send_to(player_, closed(m));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+    }
+    ~LocalRelay() { stop_ = true, thread_.join(); }
+    bool ok() const { return ok_; }
+    Address server() const { return {0x7F000001u, server_.port()}; }
+    int asked() const { return asked_; } // (datagrams the player sent through it)
+    int in() const { return in_; }       // (and got through it)
+    int logins() const { return logins_; } // (addresses given)
+    std::atomic<int> refuse_refresh{0};    // (an error code for keeping the address; -1: no answer)
+
+private:
+    static std::vector<uint8_t> header(uint16_t type, const std::array<uint8_t, 12>& id) {
+        // (made big enough at once: grown by its attributes, GCC 13 on Linux at -O3 warned falsely, array-bounds)
+        std::vector<uint8_t> m;
+        m.reserve(2048);
+        for (const int b : {type >> 8, type & 0xFF, 0, 0, 0x21, 0x12, 0xA4, 0x42}) m.push_back(static_cast<uint8_t>(b));
+        m.insert(m.end(), id.begin(), id.end());
+        return m;
+    }
+    static void attribute(std::vector<uint8_t>& m, uint16_t type, const std::vector<uint8_t>& v) {
+        for (const std::size_t x : {std::size_t{type} >> 8, std::size_t{type} & 0xFF, v.size() >> 8, v.size() & 0xFF}) m.push_back(static_cast<uint8_t>(x));
+        m.insert(m.end(), v.begin(), v.end());
+        while (m.size() % 4) m.push_back(0);
+    }
+    static std::vector<uint8_t> closed(std::vector<uint8_t> m) {
+        m[2] = static_cast<uint8_t>((m.size() - 20) >> 8), m[3] = static_cast<uint8_t>(m.size() - 20);
+        return m;
+    }
+    static std::vector<uint8_t> coded(const Address& a) { // (XOR-PEER-ADDRESS and XOR-RELAYED-ADDRESS)
+        const uint32_t ip = a.ip ^ 0x2112A442u;
+        const uint16_t port = static_cast<uint16_t>(a.port ^ 0x2112u);
+        return {0, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port), static_cast<uint8_t>(ip >> 24),
+                static_cast<uint8_t>(ip >> 16), static_cast<uint8_t>(ip >> 8), static_cast<uint8_t>(ip)};
+    }
+    void from_player(const UdpSocket::Datagram& d) {
+        const auto m = stun::parse(d.data);
+        if (!m) return;
+        player_ = d.from;
+        if (m->type == 0x0016) { // (Send)
+            const auto to = m->xor_address(0x0012);
+            const auto* data = m->find(0x0013);
+            if (to && data) ++asked_, outside_.send_to(*to, *data);
+            return;
+        }
+        if (const int code = refuse_refresh; m->type == 0x0004 && code != 0) {
+            if (code < 0) return;
+            std::vector<uint8_t> no = header(0x0114, m->id);
+            attribute(no, 0x0009, {0, 0, static_cast<uint8_t>(code / 100), static_cast<uint8_t>(code % 100)});
+            server_.send_to(d.from, closed(no));
+            return;
+        }
+        if (m->type == 0x0003) ++logins_;
+        std::vector<uint8_t> answer = header(static_cast<uint16_t>(m->type | 0x0100), m->id); // (each request granted)
+        if (m->type == 0x0003) attribute(answer, 0x0016, coded({0x7F000001u, outside_.port()})), attribute(answer, 0x000D, {0, 0, 2, 0x58});
+        server_.send_to(d.from, closed(answer));
+    }
+    UdpSocket server_, outside_;
+    Address player_{};
+    bool ok_ = false;
+    std::atomic<bool> stop_{false};
+    std::atomic<int> asked_{0}, in_{0}, logins_{0};
+    std::thread thread_;
+};
+static bool within(int ms, const std::function<bool()>& done) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done())
+        if (std::chrono::steady_clock::now() > until) return false;
+        else std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return true;
+}
+
+// Issue 52's join and watch without an answer: both routers strict, the host with no relay. The address the lobby has of
+// the host leads nowhere (here a socket nobody reads: its router uses another port for each it sends to), and only the
+// joiner's relay hears the host's punches: the one way in is back through that relay.
+TEST_CASE("net session: a join let in through our own relay, the host's addresses not reached") {
+    Seen host_seen, guest_seen;
+    LocalRelay relay;
+    UdpSocket nowhere;
+    CHECK(relay.ok() && nowhere.open(0));
+    Session host(host_seen.callbacks(), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.listen());
+    guest.use_relay({relay.server()}, "user", "password");
+    CHECK(within(3000, [&] { return guest.relay_address().has_value(); }));
+    if (!guest.relay_address()) return;
+    host.expect({*guest.relay_address()});
+    const GameInfo game{host.session_id(), 42, "host", 2, 1, false, Address{}, {Address{0x7F000001u, nowhere.port()}}};
+    CHECK(guest.join(game, "guest"));
+    CHECK(within(8000, [&] { return guest.greeted(); }));
+    CHECK(within(3000, [&] { return host.all_seats_taken(); })); // (its cabinet's settings come after the welcome)
+    if (!guest.greeted()) return;
+    // (both say so: the host too, told by the guest's status, sees only an address on the internet)
+    Session::Status status;
+    status.platform = Session::Status::Platform::windows;
+    guest.set_status(status);
+    host.start(StartInfo{});
+    CHECK(guest_seen.wait([&] { return guest_seen.started; }));
+    CHECK(within(5000, [&] { return (host.seats()[1].status.relayed & 1) != 0; }));
+}
+
+// The same, watching a room whose first host has left: the host is seat 2 then, and a spectator not yet let in took a
+// welcome only from an address the lobby gave.
+TEST_CASE("net session: watching let in through our own relay after the room's host changed") {
+    Seen first_seen, second_seen, watcher_seen;
+    LocalRelay relay;
+    UdpSocket nowhere;
+    CHECK(relay.ok() && nowhere.open(0));
+    auto first = std::make_unique<Session>(first_seen.callbacks(), 42);
+    CHECK(first->host("first", 2));
+    const uint64_t id = first->session_id();
+    Session second(second_seen.callbacks(), 42);
+    CHECK(second.join({id, 42, "first", 2, 1, false, Address{0x7F000001u, first->port()}, {}}, "second"));
+    CHECK(within(3000, [&] { return first->all_seats_taken(); }));
+    first->start(StartInfo{});
+    CHECK(second_seen.wait([&] { return second_seen.started; }));
+    for (uint64_t f = 10; f < 40; ++f) first->local_input(f, {0, 1, 2, 3}), second.local_input(f, {4, 5, 6, 7}), std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    first->leave();
+    CHECK(within(6000, [&] { return second.hosting(); }));
+    first.reset();
+    if (!second.hosting()) return;
+    Session watcher(watcher_seen.callbacks(), 42);
+    CHECK(watcher.listen());
+    watcher.use_relay({relay.server()}, "user", "password");
+    CHECK(within(3000, [&] { return watcher.relay_address().has_value(); }));
+    if (!watcher.relay_address()) return;
+    second.expect({*watcher.relay_address()});
+    CHECK(watcher.watch({id, 42, "second", 2, 1, true, Address{}, {Address{0x7F000001u, nowhere.port()}}}, "watcher"));
+    CHECK(within(8000, [&] { return watcher.greeted(); }));
+}
+
+// A relay come only after the join was first asked (none from the lobby then): used at once, with the host's addresses as
+// the lobby has them now.
+TEST_CASE("net session: a join let in through a relay that came while waiting") {
+    Seen host_seen, guest_seen;
+    LocalRelay relay;
+    UdpSocket nowhere;
+    CHECK(relay.ok() && nowhere.open(0));
+    Session host(host_seen.callbacks(), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.listen());
+    CHECK(guest.join({host.session_id(), 42, "host", 2, 1, false, Address{}, {Address{0x7F000001u, nowhere.port()}}}, "guest"));
+    CHECK(!within(2500, [&] { return guest.greeted(); }));
+    guest.use_relay({relay.server()}, "user", "password");
+    CHECK(within(3000, [&] { return guest.relay_address().has_value(); }));
+    if (!guest.relay_address()) return;
+    host.expect({*guest.relay_address()}); // (the lobby's word of the new address, tools/relay_keeper.hpp)
+    CHECK(within(8000, [&] { return guest.greeted(); }));
+}
+TEST_CASE("net session: a join let in at the host's addresses asked of the lobby again") {
+    Seen host_seen, guest_seen;
+    UdpSocket nowhere;
+    CHECK(nowhere.open(0));
+    Session host(host_seen.callbacks(), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.join({host.session_id(), 42, "host", 2, 1, false, Address{}, {Address{0x7F000001u, nowhere.port()}}}, "guest"));
+    CHECK(!within(1000, [&] { return guest.greeted(); }));
+    guest.host_at({Address{0x7F000001u, host.port()}});
+    CHECK(within(3000, [&] { return guest.greeted(); }));
+}
+
+// A relay come to a player already in: the others told (its status), so that their routes have that way too.
+TEST_CASE("net session: a relay that comes to a player in the room is told to the others") {
+    Seen host_seen, guest_seen;
+    LocalRelay relay;
+    CHECK(relay.ok());
+    std::atomic<int> told{0};
+    auto cb = host_seen.callbacks();
+    cb.detail = [&](const std::string& line) { told += line.find("can be reached through its relay") != std::string::npos; };
+    Session host(std::move(cb), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.join({host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, {}}, "guest"));
+    CHECK(within(3000, [&] { return host.all_seats_taken(); }));
+    Session::Status status;
+    status.platform = Session::Status::Platform::windows;
+    guest.set_status(status);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_EQ(told.load(), 0);
+    guest.use_relay({relay.server()}, "user", "password");
+    CHECK(within(6000, [&] { return told > 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500)); // (the next status: said once)
+    CHECK_EQ(told.load(), 1);
+}
+
+// A relay's address no longer kept: known gone (it was held for good before), so that another is asked for. A refusal of
+// another kind, or no answer, only once it has run out.
+TEST_CASE("turn: an address the relay no longer has is given up; an unanswered one once it runs out") {
+    using std::chrono::milliseconds;
+    for (const int code : {0, 437, 500, -1}) {
+        LocalRelay relay;
+        UdpSocket socket;
+        CHECK(relay.ok() && socket.open(0));
+        TurnClient turn({relay.server()}, "user", "password");
+        turn.set_times(milliseconds(200), milliseconds(1500));
+        const TurnClient::Send send = [&](const Address& to, std::span<const uint8_t> d) { socket.send_to(to, d); };
+        const auto run = [&](int ms, const std::function<bool()>& done) {
+            return within(ms, [&] {
+                turn.tick(send);
+                while (auto d = socket.receive()) turn.received(d->data, send);
+                return done();
+            });
+        };
+        CHECK(run(2000, [&] { return turn.relayed().has_value(); }));
+        relay.refuse_refresh = code;
+        if (code == 0) CHECK(!run(2500, [&] { return turn.failed(); }));         // (kept)
+        else if (code == 437) CHECK(run(1000, [&] { return turn.failed(); }));   // (at once)
+        else {
+            CHECK(!run(1000, [&] { return turn.failed(); }));
+            CHECK(run(2000, [&] { return turn.failed(); }));
+        }
+        CHECK_EQ(turn.relayed().has_value(), code == 0);
+    }
+}
+
+TEST_CASE("relay keeper: asked soon, then further apart; from the start again once there was one") {
+    using namespace std::chrono_literals;
+    tools::RelayRetry r;
+    const auto t = tools::RelayRetry::Clock::now();
+    CHECK(!r.due(true, t));
+    CHECK(!r.due(false, t));
+    CHECK(!r.due(false, t + 2s));
+    CHECK(r.due(false, t + 3s));
+    r.failed(t + 3s);
+    CHECK(!r.due(false, t + 8s));
+    CHECK(r.due(false, t + 9s));
+    auto now = t + 9s;
+    for (int i = 0; i < 12; ++i) r.failed(now);
+    CHECK(!r.due(false, now + 299s));
+    CHECK(r.due(false, now + 300s));
+    CHECK(!r.due(true, now + 300s));
+    CHECK(!r.due(false, now + 301s));
+    CHECK(r.due(false, now + 304s));
+    r.never();
+    CHECK(!r.due(false, now + 24h));
+}
+
+TEST_CASE("net session: a join answered straight never asks through our relay") {
+    Seen host_seen, guest_seen;
+    LocalRelay relay;
+    CHECK(relay.ok());
+    Session host(host_seen.callbacks(), 42), guest(guest_seen.callbacks(), 42);
+    CHECK(host.host("host", 2));
+    CHECK(guest.listen());
+    guest.use_relay({relay.server()}, "user", "password");
+    CHECK(within(3000, [&] { return guest.relay_address().has_value(); }));
+    if (!guest.relay_address()) return;
+    host.expect({*guest.relay_address()});
+    CHECK(guest.join({host.session_id(), 42, "host", 2, 1, false, Address{0x7F000001u, host.port()}, {}}, "guest"));
+    CHECK(within(1500, [&] { return guest.greeted(); }));
+    CHECK(within(3000, [&] { return relay.in() > 0; })); // (the host's punches do come through it)
+    CHECK_EQ(relay.asked(), 0);
 }
 
 TEST_CASE("net session: the host closing the room before the game starts takes the others out") {

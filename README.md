@@ -86,7 +86,8 @@ this recompilation comes next.
   many **room freezes and pauses** fixed, found by testing every case with 2, 3 and 4 players.
 
 **New: the iPad open test.** Anyone with an iPad can try the game through Apple's TestFlight and help us find which iPads run
-it smoothly: [how to join](#ipad-open-test).
+it smoothly: [how to join](#ipad-open-test). The newest version plays on a **monitor or TV** with the iPad as the controller,
+and links iPads by **Arcade link**, with **voice chat**.
 
 ### Fixed in 0.2.0
 
@@ -217,12 +218,13 @@ Files app. No game files are included, here or in the app.
 3. Play stage 1 for ten minutes or more, with a big fight in it.
 4. If it's slow, set **Graphics > Render scale** to 1x and play the same part again. If it's smooth, try 3x or 4x (it
    starts at 2x).
-5. If you can, play **online with three others**. Four cabinets at once is the hardest work for an iPad, and what we most
-   need to see on older ones.
+5. With another iPad close by, play by **Arcade link** ([how](#playing-together-on-ipad)). In the room and in the game,
+   hold **TALK** and speak: can everyone hear each other clearly, with no echo?
+6. If you have a **monitor or TV**, connect it and play on it.
 
 **Then [leave a comment](https://github.com/tastyrepublic/spikeout-recomp/discussions/50)** with your iPad's model, the usual
-and the lowest FPS, the highest render scale that stays smooth, whether it got hot or slowed down over time, and anything
-wrong with the touch controls.
+and the lowest FPS, the highest render scale that stays smooth, whether it got hot or slowed down over time, how Arcade link,
+the voice and the monitor worked, and anything wrong with the touch controls.
 
 <p align="center">
   <img src="docs/images/ipad-fight.jpg" alt="A boss fight on the iPad's 4:3 screen: the stick held up and left under the left thumb, Beat lit as it's pressed" width="49%">
@@ -230,20 +232,49 @@ wrong with the touch controls.
   <br><sub>The touch controls in play and at rest. The pictures and the clip are the iPad version's, recorded on a PC in the iPad's shape.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/images/ipad-monitor-game.jpg" alt="The game on the monitor, filling it in 16:9" width="55%">
+  <img src="docs/images/ipad-monitor-controls.jpg" alt="The iPad meanwhile: the stick, the four buttons, Coin, Start and the menu's button on a metal plate glowing like embers" width="43%">
+  <br><sub><b>With a monitor or TV connected:</b> the game on it (left), the controls on the iPad (right).</sub>
+</p>
+
+#### Playing together on iPad
+
+**By Arcade link only, for now.** The usual online play runs every player's cabinet on every device, and players told us
+that iPads, even an M4, can't do that at full speed yet. So **Join a game** and **Host a game** are switched off on iPad until
+they can. In [Arcade link](#arcade-link-mode-a-preview) each iPad runs only its own cabinet, the same work as playing alone.
+
+1. Everyone opens **Network play > Arcade link**. All the iPads need the newest version.
+2. One player chooses **Host a room**. The others pick it in the list, or use **Join by code**. Rooms are found over the
+   internet; **Where > This network** needs none, but we don't know yet whether other iPads see the room: please try it and
+   tell us.
+3. Everyone presses **Ready**, and the host starts the game.
+
+It's for friends close by: on the same Wi-Fi the game goes straight between the iPads. iPads can't play with computers yet;
+that comes with the next release for Windows, Mac, Linux and Steam Deck.
+
+<p align="center">
+  <img src="docs/images/ipad-arcade-room.jpg" alt="An Arcade link room of two: both players ready, the link between them 0.1 ms, and the Start button" width="54%">
+  <img src="docs/images/ipad-arcade-game.jpg" alt="An Arcade link game on iPad: the touch controls with the TALK button, the other player's link and ARCADE SPEED at the right" width="44%">
+  <br><sub>The room, everyone ready (left), and the linked game, with the TALK button beside Coin and Start (right).</sub>
+</p>
+
 **What's in it:**
 
+- **A monitor or TV** (new): connect one and the game moves to it by itself, full screen in its own shape, while the iPad
+  becomes the controller. Unplug it and the game comes back. **Display > Monitor** can mirror the iPad's screen instead.
+- **Voice chat** (new): hold **TALK** in a room or in the game to speak to the others.
 - **Touch controls made for it:** a stick under your left thumb (it follows your thumb, or stays fixed in place, as
   you like), the cabinet's four buttons in a gently curved row like the arcade's panel, Coin and Start between them,
   and the menu behind the button at the top right. Move and resize them as you like. A controller or a keyboard works
   too; the touch buttons hide while one is connected.
 - **The same game:** your own ROM set, the same widescreen, picture and sound options.
-- **Online play** with other iPads, through the internet lobby and room codes. Windows, Linux, Steam Deck and Mac
-  players can join the same rooms from the next release on (0.2.1 can't: its network version is older). Games on your
-  own network (LAN) come once Apple grants the app permission to look for them.
+- **New since the first test version:** the touch buttons react sooner, the menu's switches and sliders work by touch, and
+  hits no longer sound twice.
 - **How it runs:** iPadOS doesn't let an app translate a program to native code while it runs, so on iPad the game's
   program runs through an interpreter, built to give exactly the results of the PC's translation and checked against
   it.
-- **Still to come:** LAN games, and after the iPad test, Apple TV; later, iPhone.
+- **Still to come:** the usual online play once iPads can run it at full speed, and after the iPad test, Apple TV; later, iPhone.
 
 ### Understanding the whole game
 
@@ -285,7 +316,7 @@ translation is checked against the project's own ahead-of-time build by recordin
 | Windows 10 / 11 (64-bit) | Working |
 | Linux / Steam Deck (x86-64) | Working; built in Valve's Steam Runtime SDK, for Linux from about 2020 on; players run it on Steam Decks (SteamOS), still being tested by them through the automatic reports |
 | macOS 13.3 or later (Apple silicon and Intel) | Working on players' Apple silicon Macs, including network play; still being tested by them through the automatic reports (Intel Macs: please report how they run) |
-| iPad (iPadOS 16.4 or later) | Open test on TestFlight, with touch controls and online play; we're finding out which iPads run it smoothly (see [iPad open test](#ipad-open-test)) |
+| iPad (iPadOS 16.4 or later) | Open test on TestFlight, with touch controls, monitor support and Arcade link (the usual online play is switched off for now); we're finding out which iPads run it smoothly (see [iPad open test](#ipad-open-test)) |
 
 **This is a preview.** Please report anything that looks or plays differently from the arcade: see
 [Reporting a problem](#reporting-a-problem).

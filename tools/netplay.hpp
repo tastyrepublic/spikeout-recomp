@@ -1049,35 +1049,44 @@ inline std::optional<net::Json> lobby_hello(net::LobbyClient& lobby, uint64_t bu
     return welcome;
 }
 
+// The lobby asked for a login to the relay (Cloudflare's TURN).
+inline net::Json turn_message() {
+    net::Json m = net::Json::object();
+    m.set("t", "turn");
+    return m;
+}
+// The lobby's answer to it: the relay asked for an address with that login. False: no relay in it.
+inline bool use_turn(const net::Json& turn, net::Session& session) {
+    for (const net::Json& server : turn["iceServers"].items()) {
+        const std::string& user = server["username"].as_string();
+        std::vector<net::Address> addresses; // (each UDP address it gives, tried in turn: Cloudflare's 3478 and 53)
+        for (const net::Json& u : server["urls"].items()) {
+            const std::string& url = u.as_string(); // turn:HOST:PORT?transport=udp
+            if (user.empty() || url.rfind("turn:", 0) != 0 || url.find("transport=udp") == std::string::npos) continue;
+            const std::size_t colon = url.find(':', 5), q = url.find('?');
+            const auto ip = net::resolve(url.substr(5, colon - 5));
+            const unsigned long port = std::strtoul(url.substr(colon + 1, q - colon - 1).c_str(), nullptr, 10);
+            if (ip && port) addresses.push_back({*ip, static_cast<uint16_t>(port)});
+        }
+        if (addresses.empty()) continue;
+        session.use_relay(addresses, user, server["credential"].as_string());
+        return true;
+    }
+    return false;
+}
+
 // The session's addresses on the internet before it is offered or joins:
 // our router's (Cloudflare's STUN), and a relay address (Cloudflare's TURN,
 // credentials from the lobby) if the lobby has one. Up to a few seconds.
 inline void find_addresses(net::LobbyClient& lobby, net::Session& session, bool relay,
                            const std::function<void(const std::string&)>& log) {
+    // (tests: SPIKEOUT_TEST_NO_RELAY_AT_FIRST: none got here, asked for again later: tools/relay_keeper.hpp)
+    if (std::getenv("SPIKEOUT_TEST_NO_RELAY_AT_FIRST")) relay = false;
     if (const auto stun = net::resolve("stun.cloudflare.com")) session.find_public_address({*stun, 3478});
     if (relay) {
-        lobby.send([] {
-            net::Json m = net::Json::object();
-            m.set("t", "turn");
-            return m;
-        }());
+        lobby.send(turn_message());
         if (const auto turn = lobby.wait_for("turn", 5000); turn && (*turn)["t"].as_string() == "turn") {
-            for (const net::Json& server : (*turn)["iceServers"].items()) {
-                const std::string& user = server["username"].as_string();
-                std::vector<net::Address> addresses; // (each UDP address it gives, tried in turn: Cloudflare's 3478 and 53)
-                for (const net::Json& u : server["urls"].items()) {
-                    const std::string& url = u.as_string(); // turn:HOST:PORT?transport=udp
-                    if (user.empty() || url.rfind("turn:", 0) != 0 || url.find("transport=udp") == std::string::npos) continue;
-                    const std::size_t colon = url.find(':', 5), q = url.find('?');
-                    const auto ip = net::resolve(url.substr(5, colon - 5));
-                    const unsigned long port = std::strtoul(url.substr(colon + 1, q - colon - 1).c_str(), nullptr, 10);
-                    if (ip && port) addresses.push_back({*ip, static_cast<uint16_t>(port)});
-                }
-                if (!addresses.empty()) {
-                    session.use_relay(addresses, user, server["credential"].as_string());
-                    break;
-                }
-            }
+            use_turn(*turn, session);
         } else if (log) {
             log("no relay from the lobby");
         }

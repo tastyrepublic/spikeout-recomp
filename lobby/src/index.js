@@ -17,8 +17,9 @@
 //                                           nobody: with it the machine lists its game again over a new connection)
 //   whose  {session, key}                -> whose {rooms: [{code, taken, seats, ago}]} (a host back after losing
 //                                           everyone: who else has listed this game, `ago` ms ago; its own left out)
-//   update {taken, started[, watchers, stage, area, difficulty]}  (the host's game; stage and area: what its game is playing;
-//                                        difficulty: its arcade level + 1, 1 easiest - 5 hardest, release 6)
+//   update {taken, started[, watchers, stage, area, difficulty, port, candidates]}  (the host's game; stage and area: what its game is playing;
+//                                        difficulty: its arcade level + 1, 1 easiest - 5 hardest, release 6; candidates:
+//                                        its addresses again, a relay come since it offered the game)
 //   unhost {}
 //   join   {code, port, candidates[, watch]}
 //                                        -> joining {code, name, seats, session, candidates, country} (watch: a
@@ -44,6 +45,11 @@ const MAX_MESSAGE = 4096;
 const MAX_CANDIDATES = 8;
 const LIST_PAGE = 50; // games a list message
 const ROOM_KEPT = 30 * 60 * 1000; // ms a game in progress is kept after its host goes, to take over
+// ms a host may say nothing before its game is taken as gone (issue 52): a machine whose power or internet went leaves
+// its connection open here for a long time, its game listed and nobody answering. Every version of the game pings each
+// 30 s when it has nothing else to say, from a thread the game's own speed doesn't touch: three pings missed. Its game
+// is hidden, not deleted: the host's next word shows it again, under its code.
+const HOST_GONE = 90 * 1000;
 
 export default {
 	async fetch(request, env) {
@@ -264,6 +270,14 @@ export class Lobby extends DurableObject {
 		return this.ctx.getWebSockets().map((ws) => ({ ws, a: ws.deserializeAttachment() || {} }));
 	}
 
+	// A host not heard from for HOST_GONE: neither a message nor a ping (answered without waking this object: the time of
+	// the last answer is the connection's own).
+	gone(p) {
+		const pinged = this.ctx.getWebSocketAutoResponseTimestamp(p.ws);
+		const heard = Math.max(p.a.heard || 0, (p.a.game && p.a.game.at) || 0, pinged ? pinged.getTime() : 0);
+		return Date.now() - heard > (Number(this.env.HOST_GONE) || HOST_GONE); // (tests: a shorter time)
+	}
+
 	findGame(code, build, kind = null) {
 		for (const p of this.players())
 			if (p.a.game && p.a.game.code === code && (build === null || p.a.build === build) && (kind === null || (p.a.kind || "") === kind))
@@ -289,6 +303,8 @@ export class Lobby extends DurableObject {
 			return send({ t: "error", why: "not JSON" });
 		}
 		const a = ws.deserializeAttachment() || {};
+		a.heard = Date.now(); // (gone: a host's word, the one offering its game too)
+		if (a.game) ws.serializeAttachment(a); // (else kept as it offers one)
 		const seen = a.ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(a.ip) ? a.ip : ""; // (IPv4 only for now)
 
 		switch (m.t) {
@@ -308,6 +324,7 @@ export class Lobby extends DurableObject {
 				let others = 0; // (public games on other versions: the game tells the player there are some)
 				for (const p of this.players())
 					if (!p.a.game || !p.a.game.public || (p.a.kind || "") !== (a.kind || "")) continue; // (each kind its own list)
+					else if (this.gone(p)) continue;
 					else if (p.a.build === a.build) open.push(p.a); // (in progress too; full ones to watch)
 					else ++others;
 				const near = (h) => { const e = estimate(a, h); return e < 0 ? 1e9 : e; }; // (nearest first; unknown last)
@@ -353,11 +370,12 @@ export class Lobby extends DurableObject {
 				// in it hosts it now): the same code, name, seats and listing, if the
 				// session is that room's (only its players know it) and it's free.
 				// Or the same machine over a new connection, its last one dead with nobody told yet (its internet gone
-				// a while): known by its key; that connection's game is this one's then.
+				// a while): known by its key; that connection's game is this one's then. So is the game of a host that
+				// has gone (HOST_GONE), for a player of it, as if its connection had closed.
 				if (m.takeover) {
 					const code = text(m.takeover, CODE_LENGTH).toUpperCase();
-					const mine = a.game.key && session ? this.players().find((p) => p.ws !== ws && p.a.build === a.build && p.a.game &&
-						p.a.game.code === code && p.a.game.session === session && p.a.game.key === a.game.key) : null;
+					const mine = session ? this.players().find((p) => p.ws !== ws && p.a.build === a.build && p.a.game &&
+						p.a.game.code === code && p.a.game.session === session && ((a.game.key && p.a.game.key === a.game.key) || (p.a.game.started && this.gone(p)))) : null;
 					if (mine) {
 						const { name, seats: all, public: open, created, at } = mine.a.game;
 						Object.assign(a.game, { code, name, seats: all, public: open, created, at });
@@ -384,6 +402,11 @@ export class Lobby extends DurableObject {
 				if (!a.game) return send({ t: "error", why: "no game offered" });
 				a.game.taken = Math.min(a.game.seats, Math.max(1, Number(m.taken) | 0));
 				a.game.started = Boolean(m.started);
+				// (its addresses again: a relay it had none of when it offered the game; optional, 2026-12-22)
+				if (Array.isArray(m.candidates)) {
+					const port = Number(m.port) | 0;
+					a.game.candidates = candidates(m.candidates, seen && port ? `${seen}:${port}` : "");
+				}
 				if (m.watchers !== undefined) a.game.watchers = Math.min(4, Math.max(0, Number(m.watchers) | 0));
 				// (the game's stage and area, as the host's game has them: shown beside the room in the list; 0.1.0-preview5)
 				if (m.stage !== undefined) a.game.stage = Math.min(15, Math.max(0, Number(m.stage) | 0));
@@ -417,6 +440,7 @@ export class Lobby extends DurableObject {
 					const v = elsewhere.a.version;
 					return send({ t: "error", why: v && v !== a.version ? `that game is on version ${v} (this is ${a.version || "older"})` : "that game is on another version", version: v || "" });
 				}
+				if (this.gone(host)) return send({ t: "error", why: "that game's host has gone (nothing heard from it for a while)" });
 				const g = host.a.game;
 				if (g.taken >= g.seats && !m.watch) return send({ t: "error", why: "that game is full" });
 				const port = Number(m.port) | 0;

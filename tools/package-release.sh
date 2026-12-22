@@ -53,6 +53,8 @@ notices="$stage/THIRD-PARTY-NOTICES.txt"
     part "minimp3 (CC0)" "$repo/third_party/minimp3/LICENSE"
     part "QR Code generator, Project Nayuki (MIT)" "$repo/third_party/qrcodegen/LICENSE"
     part "Monocypher (CC0 or BSD-2-Clause)" "$repo/third_party/monocypher/LICENCE.md"
+    part "Opus, team voice (BSD)" "$(dep opus)/COPYING"
+    part "SpeexDSP, team voice's echo canceller (BSD)" "$(dep speexdsp)/COPYING"
     part "Moira" "$repo/third_party/moira/LICENSE"
     part "Barlow Condensed font (SIL Open Font License)" "$repo/assets/fonts/OFL.txt"
     part "Country flags" "$repo/assets/ui/flags-LICENSE.txt"
@@ -195,6 +197,8 @@ macos-*)
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.3</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- (without it macOS ends the program as it opens the microphone: Push-to-talk's first press) -->
+    <key>NSMicrophoneUsageDescription</key><string>Your voice goes to the other players in your room while you hold Push-to-talk.</string>
 </dict>
 </plist>
 EOF

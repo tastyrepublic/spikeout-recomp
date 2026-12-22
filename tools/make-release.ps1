@@ -65,6 +65,8 @@ $parts = @(
     @("minimp3 (CC0)", "third_party\minimp3\LICENSE"),
     @("QR Code generator, Project Nayuki (MIT)", "third_party\qrcodegen\LICENSE"),
     @("Monocypher (CC0 or BSD-2-Clause)", "third_party\monocypher\LICENCE.md"),
+    @("Opus, team voice (BSD)", (Join-Path (dep_dir opus) "COPYING")),
+    @("SpeexDSP, team voice's echo canceller (BSD)", (Join-Path (dep_dir speexdsp) "COPYING")),
     @("Moira", "third_party\moira\LICENSE"),
     @("Barlow Condensed font (SIL Open Font License)", "assets\fonts\OFL.txt"),
     @("Country flags", "assets\ui\flags-LICENSE.txt"),

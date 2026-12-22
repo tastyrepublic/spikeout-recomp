@@ -106,6 +106,7 @@
 #include "arcade_settings.hpp"
 #include "net_frame.hpp"
 #include "netplay.hpp"
+#include "relay_keeper.hpp" // (a relay asked for again while there is none: issue 52)
 #include "room_rejoin.hpp" // (back to the room after losing everyone in it at once: issue 52)
 #include "direct_link.hpp"
 #include "net/compress.hpp"
@@ -2829,6 +2830,8 @@ struct NetGame {
     std::unique_ptr<net::LobbyClient> lobby = std::make_unique<net::LobbyClient>(); // (another once its connection is gone)
     std::thread worker;
     tools::ListingKeeper keeper; // (hosting on the internet: the room's entry on the lobby)
+    tools::RelayKeeper relay;    // (on the internet: a relay asked for again while there is none)
+    bool addresses_changed = false; // (hosting: a relay come later, the lobby not told yet)
     bool host = false, internet = false, running = false;
     bool spectator = false; // (watching it: Session::watch)
     std::size_t listed_taken = 1; // (the host, on the internet: the players the lobby last heard of)
@@ -2850,7 +2853,7 @@ struct NetGame {
         });
     }
     ~NetGame() {
-        keeper.drop(); // (its thread uses the session)
+        keeper.drop(), relay.drop(); // (their threads use the session)
         if (worker.joinable()) worker.join();
         play.reset(); // (its thread first: it calls back into the table and the status)
     }
@@ -7987,17 +7990,25 @@ int main(int argc, char** argv) {
         // log silent): how long, every 15 s; given up after kNoAnswer, said why.
         if (netgame && !netgame->host && !netgame->running && netgame->ready && !netgame->failed) {
             constexpr auto kNoAnswer = std::chrono::seconds(45);
-            if (netgame->session().greeted()) netgame->asked_at = {};
+            if (netgame->session().greeted()) {
+                if (netgame->told_at != netgame->asked_at) netgame->set_status("The host let us in"); // ("no answer" was shown)
+                netgame->asked_at = netgame->told_at = {};
+            }
             else if (netgame->asked_at == std::chrono::steady_clock::time_point{}) netgame->asked_at = now, netgame->told_at = now;
             else if (now - netgame->asked_at >= kNoAnswer) {
-                std::printf("net: no answer from the host's computer in %lld s: given up\n",
-                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()));
+                const net::Session::JoinTries tries = netgame->session().join_tries();
+                std::printf("net: no answer from the host's computer in %lld s: given up (%s)\n",
+                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
                 netgame->fail(std::string("No answer from the host's computer (") + (netgame->spectator ? "watching" : "joining") +
-                              "): its network may block players from outside, or it has just closed the game.");
+                              (tries.host_heard ? "): it's there, but your network and the host's block each other."
+                                                : "): it has probably closed the game or lost its connection."));
             } else if (now - netgame->told_at >= std::chrono::seconds(15)) {
                 netgame->told_at = now;
-                std::printf("net: still waiting for the host's answer after %lld s\n",
-                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()));
+                const net::Session::JoinTries tries = netgame->session().join_tries();
+                std::printf("net: still waiting for the host's answer after %lld s (%s)\n",
+                            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - netgame->asked_at).count()), tries.text.c_str());
+                netgame->set_status(tries.host_heard ? "The host is there, but hard to reach. Still trying..."
+                                                     : "No answer from the host: it may have gone. Still trying...");
             }
         }
         // The host left the game in progress and this machine hosts the room
@@ -8296,6 +8307,14 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (netgame->internet && netgame->ready && !netgame->failed && !(netgame->spectator && netgame->session().greeted())) {
+                tools::RelayKeeper::Room room{build, player_name(settings), net::kLobbyUrl, {}, netgame->spectator};
+                if (!netgame->host && !netgame->session().greeted()) { // (still waiting to be let in)
+                    std::lock_guard guard(netgame->lock);
+                    room.code = netgame->code;
+                }
+                if (netgame->relay.keep(netgame->session(), room, !lost_now && !going_back)) netgame->addresses_changed = true;
+            }
             if (netgame->host && netgame->internet && netgame->ready) { // (a game in progress too: players join it)
                 tools::lobby_pump(*netgame->lobby, netgame->session());
                 std::size_t taken = 0;
@@ -8303,6 +8322,10 @@ int main(int argc, char** argv) {
                 // (and the game's stage and area, the owner's "which stage the game is in": stage_of, area_of)
                 const int stage = netgame->running ? shared.room_stage.load() : 0, area = netgame->running ? shared.room_area.load() : 0;
                 const int difficulty = shared.room_difficulty.load(); // (the room's, + 1: a coloured pill in the lists)
+                if (netgame->addresses_changed) {
+                    netgame->addresses_changed = false;
+                    tools::tell_addresses(*netgame->lobby, netgame->session(), taken, netgame->running);
+                }
                 if (taken != netgame->listed_taken || stage != netgame->listed_stage || area != netgame->listed_area ||
                     difficulty != netgame->listed_difficulty) { // the lobby's list up to date
                     netgame->listed_taken = taken, netgame->listed_stage = stage, netgame->listed_area = area;

@@ -236,6 +236,7 @@
 #include "input_table.hpp"
 #include "net_frame.hpp"
 #include "netplay.hpp"
+#include "relay_keeper.hpp" // (a relay asked for again while there is none, as the window: issue 52)
 #include "room_rejoin.hpp" // (back to the room after losing everyone in it at once, as the window: issue 52)
 #include "net/compress.hpp"
 #include "direct_link.hpp"
@@ -5409,6 +5410,12 @@ int main(int argc_given, char** argv_given) {
         auto log = [](const std::string& s) { std::printf("net: %s%s\n", s.c_str(), net_time_said().c_str()), std::fflush(stdout); };
         net::LobbyClient& lobby = *lobby_client;
         std::optional<net::Json> welcome;
+        tools::RelayKeeper relay; // (until the game starts; then `relist`'s own)
+        auto keep_relay = [&] {
+            const bool waiting = o.net_host.empty() && !session.greeted();
+            if (!welcome || (o.net_spectate && !waiting)) return false;
+            return relay.keep(session, {build, "gamerun", o.lobby_url, waiting ? o.net_join : std::string(), o.net_spectate}, true);
+        };
         if (!o.lobby_url.empty()) {
             if (!net::LobbyClient::available()) {
                 std::fprintf(stderr, "gamerun: built without the internet lobby (libcurl)\n");
@@ -5442,6 +5449,7 @@ int main(int argc_given, char** argv_given) {
             }
             while (!o.net_start_alone && !session.all_seats_taken() && std::chrono::steady_clock::now() < give_up) {
                 if (welcome) tools::lobby_pump(lobby, session);
+                if (keep_relay()) tools::tell_addresses(lobby, session, session.ready_players(), false);
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             if (!o.net_start_alone && !session.all_seats_taken()) {
@@ -5501,6 +5509,7 @@ int main(int argc_given, char** argv_given) {
         std::optional<net::StartInfo> start;
         while (!start && std::chrono::steady_clock::now() < give_up + std::chrono::seconds(120)) {
             start = netplay->wait_start(std::chrono::milliseconds(100));
+            if (!start) keep_relay();
             if (!start && session.room_closed()) {
                 std::fprintf(stderr, "gamerun: the host closed the room\n");
                 return 1;
@@ -5664,6 +5673,7 @@ int main(int argc_given, char** argv_given) {
                                open = !o.net_private, go_on = o.net_go_on, argc, argv](std::stop_token stop) mutable {
             bool listed = hosted, dead = false; // (dead: our connection to the lobby known gone)
             tools::ListingKeeper keeper;
+            tools::RelayKeeper relay;
             // (the room's seats, as the window lists them: also a room taken over)
             auto all_seats = [&] { return static_cast<uint8_t>(session.players().size()); };
             auto tell = [&] { // (the lobby: who's in)
@@ -5744,6 +5754,11 @@ int main(int argc_given, char** argv_given) {
                         std::fflush(stdout);
                         tell();
                     }
+                }
+                if (relay.keep(session, {build, name, url, {}, false}, !session.lost_everyone() && !session.held()) && listed && session.hosting()) {
+                    std::size_t taken = 0;
+                    for (const std::string& n : session.players()) taken += !n.empty();
+                    tools::tell_addresses(*lobby_client, session, taken, true);
                 }
                 if (listed) tools::lobby_pump(*lobby_client, session);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));

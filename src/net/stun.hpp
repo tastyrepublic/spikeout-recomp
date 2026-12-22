@@ -59,6 +59,8 @@ public:
     // The relay address the others can send to, once allocated.
     std::optional<Address> relayed() const { return relayed_; }
     bool failed() const { return failed_; }
+    // (tests: the address kept every `refresh`, gone `lifetime` after the last answer)
+    void set_times(Clock::duration refresh, Clock::duration lifetime) { refresh_every_ = refresh, lifetime_ = lifetime; }
     const std::string& error() const { return error_; }
 
     // Let datagrams from `ip` through (each peer's addresses).
@@ -78,6 +80,7 @@ private:
     void allocate(const Send& send);
     void refresh(const Send& send);
     void create_permissions(const Send& send);
+    void lost(const std::string& why); // (its address gone: failed(), so that another relay is asked for)
     static bool is_public(uint32_t ip);
     bool next_server(const Send& send); // (another of the servers: true if there was one)
 
@@ -91,7 +94,8 @@ private:
     std::string error_;
     std::array<uint8_t, 12> pending_{};
     uint16_t pending_type_ = 0;
-    Clock::time_point sent_{}, refresh_due_{}, permissions_due_{};
+    Clock::time_point sent_{}, refresh_due_{}, permissions_due_{}, lapses_{};
+    Clock::duration refresh_every_ = std::chrono::minutes(5), lifetime_ = std::chrono::minutes(10); // (as the relay's allocations last)
     int tries_ = 0;
     std::vector<uint32_t> permitted_; // every peer address let through (again every few minutes)
     std::deque<uint32_t> to_permit_;  // (one request each, in turn)

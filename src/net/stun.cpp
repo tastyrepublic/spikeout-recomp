@@ -23,7 +23,6 @@ constexpr uint16_t kUsername = 0x0006, kMessageIntegrity = 0x0008, kErrorCode = 
                    kRequestedTransport = 0x0019;
 
 constexpr auto kRetry = std::chrono::milliseconds(500);
-constexpr auto kRefreshEvery = std::chrono::minutes(5);    // (allocations last 10)
 constexpr auto kPermissionsEvery = std::chrono::minutes(4); // (permissions last 5)
 
 void be16(std::vector<uint8_t>& out, uint16_t v) { out.push_back(static_cast<uint8_t>(v >> 8)), out.push_back(static_cast<uint8_t>(v)); }
@@ -190,9 +189,16 @@ void TurnClient::permit(uint32_t ip) {
     to_permit_.push_back(ip);
 }
 
+void TurnClient::lost(const std::string& why) {
+    relayed_.reset();
+    failed_ = true, error_ = why;
+    pending_type_ = 0;
+}
+
 void TurnClient::tick(const Send& send) {
     if (failed_) return;
     const auto now = Clock::now();
+    if (relayed_ && now >= lapses_) return lost("the relay's address ran out"); // (no refresh answered since)
     if (pending_type_ != 0) { // a request unanswered
         if (now - sent_ < kRetry) return;
         if (++tries_ > 6) {
@@ -241,9 +247,8 @@ std::optional<UdpSocket::Datagram> TurnClient::received(std::span<const uint8_t>
             if (const auto* r = m->find(kRealm)) realm_.assign(r->begin(), r->end());
             if (const auto* n = m->find(kNonce)) nonce_.assign(n->begin(), n->end());
             key_ = md5(bytes_of(username_ + ":" + realm_ + ":" + password_));
-            if (++tries_ > 4) {
-                failed_ = true;
-                error_ = "the relay refused its credentials";
+            if (++tries_ > 4) { // (a day old, in a room open that long: its address can't be kept)
+                lost("the relay refused its credentials");
                 return std::nullopt;
             }
             if (method == kAllocate) allocate(send);
@@ -255,16 +260,19 @@ std::optional<UdpSocket::Datagram> TurnClient::received(std::span<const uint8_t>
             if (next_server(send)) return std::nullopt;
             failed_ = true;
             error_ = "the relay said " + std::to_string(code);
+        } else if (method == (kRefresh & 0xFEEF) && relayed_) {
+            if (code == 437) lost("the relay said 437 to keeping its address"); // (it has no such address any more)
+            else refresh_due_ = Clock::now() + std::chrono::seconds(10);        // (asked again, until it runs out)
         }
         return std::nullopt;
     }
     if (kind == kSuccess && method == kAllocate) {
         relayed_ = m->xor_address(kXorRelayedAddress);
-        refresh_due_ = Clock::now() + kRefreshEvery;
+        refresh_due_ = Clock::now() + refresh_every_, lapses_ = Clock::now() + lifetime_;
         permissions_due_ = Clock::time_point{};
         tick(send);
     } else if (kind == kSuccess && method == kRefresh) {
-        refresh_due_ = Clock::now() + kRefreshEvery;
+        refresh_due_ = Clock::now() + refresh_every_, lapses_ = Clock::now() + lifetime_;
     }
     return std::nullopt;
 }

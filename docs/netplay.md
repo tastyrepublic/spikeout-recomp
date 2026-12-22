@@ -5239,3 +5239,59 @@ Two causes, two fixes:
 
 Network effect: no format change and no protocol change. A machine sends less on returning from an aside, and paces
 differently after a rest.
+
+### A join that got no answer (issue 52, 2026-12-21)
+
+27 tries in the reports to 0.2.1 went unanswered, 45 s each. In the two with a detailed log the host was there: its
+punches (kPunch, five a second) came in through the joiner's own relay all along, and the joiner asked only straight, at
+the addresses the lobby gave. Behind a router that uses another port for each address it sends to, those lead nowhere.
+
+- Unanswered for 2 s, a joiner or spectator asks through its own relay too: back where the host's punches come from, and
+  at the host's addresses; the straight ones go on, and a straight punch's address is asked at once. A join answered
+  sooner never uses the relay. Players on a relay go on looking for a straight way (routes()); a spectator stays on the
+  way that let it in, which is why the straight answer gets its 2 s first.
+- A spectator not yet let in takes a welcome from where a punch came from as well: the room's host isn't seat 1 after a
+  host change, and its welcome was dropped unless it came from an address the lobby had.
+- kStatus has a byte more, the seats its sender reaches through its own relay: the others showed DIRECT for them. Read
+  only if it is there, so the protocol number stays.
+- The log says which ways were asked and whether the host's own packets came; the window says "The host is there, but
+  hard to reach" or "it may have gone" after 15 s, and which of the two when it gives up.
+
+Tests: tests/test_net.cpp, a relay on this machine (LocalRelay) and a host whose listed address leads nowhere: the join,
+the watch after a host change (both failed before) and a straight join that never asks the relay. Not tried between two
+real networks that block each other. Neither side having a relay is still no way in; a host really gone still no answer.
+
+### A relay asked for again (issue 52, 2026-12-22)
+
+The relay was asked for once, before a room was offered or joined, and a machine that got none had none for as long as the
+room lasted. It happens: of 15 plain requests from new sockets here, 1 on the relay's port 3478, 0 on 53 and 6 on 443 got
+no answer in 3.5 s of asking.
+
+- tools/relay_keeper.hpp, the window's and gamerun's: on the internet without a relay, asked again after 3 s, then
+  further apart (5 minutes at most), on a thread and a lobby connection of its own. Every port the lobby gives is tried
+  in turn (3.5 s each) before it counts as failed; an asking still on is left alone. The log says why there was none.
+- Come while waiting to be let in: the lobby is asked for the room again, so the host hears of the new address and we
+  have the host's as they are now (Session::host_at).
+- Come in the room: said in kStatus (six bytes more, read only if there), one more way for the others' routes.
+- Come to the host: the lobby told ("update" with port and candidates). A lobby from before that ignores it: its half
+  works once the lobby is deployed.
+- An address the relay no longer keeps (437, a login a day old, or 10 minutes without an answer to its refresh) is given
+  up and another asked for; it was held for good before.
+
+Tests: tests/test_net.cpp (the late relay while waiting and in the room, the address lost, when to ask), lobby/test, and
+two gamerun through the live lobby with SPIKEOUT_TEST_NO_RELAY_AT_FIRST=1 (with SPIKEOUT_TEST_RELAY_ONLY=1 on both and
+the first on the joiner only: let in through its late relay).
+
+### A host that has gone (issue 52, 2026-12-22)
+
+A machine whose power or internet went leaves its connection to the lobby open for a long time: its room stayed on the
+list and a join by its code was answered, with nobody there. The lobby (lobby/src/index.js, HOST_GONE) now takes a host
+silent for 90 s as gone: every version of the game pings each 30 s when it has nothing else to say, from a thread of its
+own, so that is three pings missed. The pings still don't wake the lobby: their time is the connection's own.
+
+- Its room is hidden, not deleted: off the list, and a join by its code says the host has gone. Its next word or ping
+  shows it again, under the same code.
+- In progress, a player of it may host it under its code, as once the connection had closed.
+- "whose" (a host back after losing everyone) is answered as before, the silent ones included.
+
+No change to the game, so every version gets it as the lobby is deployed. Tests: lobby/test (HOST_GONE 8 s there).
