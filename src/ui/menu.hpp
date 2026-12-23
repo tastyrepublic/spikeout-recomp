@@ -181,6 +181,10 @@ public:
     void shutdown();
     const std::string& error() const { return error_; }
     void set_footer(const std::string& text); // the small line at the bottom (version)
+    // A touch device's: a Back button at the panel's top right on every page but the main one (whose first row is
+    // Resume), always there however far the page is scrolled: what Esc and a pad's B do, for a finger alone. While a
+    // key or a button is waited for (capture), it cancels that.
+    void set_touch_back(bool on);
     // The frame rate in the top right corner, shown with the menu closed
     // too (empty: none).
     void set_fps(const std::string& text);
@@ -221,6 +225,7 @@ public:
 
     bool is_open() const { return open_; }
     bool capturing() const { return static_cast<bool>(capture_); }
+    bool by_touch() const { return press_touch_; } // (the last press a finger's, not a key's, a pad's or a mouse's)
     void open(MenuPage root);
     void close();
     void push(MenuPage page); // a sub-page
@@ -246,6 +251,10 @@ private:
     friend struct MenuListener;
     void build();
     void show_help();
+    void show_back(); // (set_touch_back's button: shown or not, its word)
+    bool back_at(float x, float y) const; // (a point of the menu's page)
+    bool back_event(const SDL_Event& e);
+    bool touch_back_ = false, back_shown_ = false, back_down_ = false;
     void scroll_to_selected();
     void move(int d);
     void select(int i);

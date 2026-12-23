@@ -10,6 +10,9 @@
 // (Settings::touch_layout), so they keep their places on any screen; always inside the safe area and below the menu's
 // button. A mouse arranges them too (a computer, for trying it).
 //
+// A Save button too, small, under the menu's button, where no thumb plays: off unless the player turns it on (Controls >
+// Save button on screen, Settings::touch_save; the owner, 2026-12-23), and never in a linked game. Arranged as the others.
+//
 // Only the presses and the layout are here (SDL's finger events in, the arcade's actions out); the window draws them
 // through the menu's document (ui::Menu::set_touch).
 #pragma once
@@ -25,6 +28,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tools {
@@ -69,13 +73,14 @@ public:
         pause_ = {right - 16 * dp_ - 22 * dp_, top + 16 * dp_ + 22 * dp_, 22 * dp_, kPause, "", false};
         stick_r_ = 70 * dp_ * ss;
         knob_r_ = 30 * dp_ * ss;
+        save_ = {pause_.x - 2 * dp_, top + (kTopKept + 24) * dp_, sr, kSmall, "SAVE", false};
         stick_x_ = 60 * dp_ + stick_r_, stick_y_ = h - 60 * dp_ - stick_r_; // (at rest: where the left thumb usually is)
         // the player's own places, kept inside the safe area and below the menu's button (and, arranging, the bar)
         if (custom_)
-            for (std::size_t i = 0; i < kItems; ++i) {
-                float& x = i < 4 ? buttons_[i].x : i < 6 ? small_[i - 4].x : stick_x_;
-                float& y = i < 4 ? buttons_[i].y : i < 6 ? small_[i - 4].y : stick_y_;
-                const float rr = i < 4 ? r : i < 6 ? sr : stick_r_;
+            for (std::size_t i = 0; i < items(); ++i) {
+                if (i == kSave && !save_placed_) continue; // (never moved: in its usual place)
+                float &x = x_of(i), &y = y_of(i);
+                const float rr = item(i).r;
                 x = std::clamp(place_[i][0] * w, safe.x + rr, std::max(safe.x + rr, right - rr));
                 y = std::clamp(place_[i][1] * h, top + kTopKept * dp_ + rr, std::max(top + kTopKept * dp_ + rr, bottom - rr));
             }
@@ -86,14 +91,12 @@ public:
             const float gap = 6 * dp_, lo_y = top + kTopKept * dp_;
             std::array<bool, kItems> held{};
             for (const auto& [id, d] : drags_) held[static_cast<std::size_t>(d.item)] = true;
-            auto x_of = [&](std::size_t i) -> float& { return i < 4 ? buttons_[i].x : i < 6 ? small_[i - 4].x : stick_x_; };
-            auto y_of = [&](std::size_t i) -> float& { return i < 4 ? buttons_[i].y : i < 6 ? small_[i - 4].y : stick_y_; };
-            auto r_of = [&](std::size_t i) { return i < 4 ? r : i < 6 ? sr : stick_r_; };
+            auto r_of = [&](std::size_t i) { return item(i).r; };
             for (int pass = 0; pass < 24; ++pass) {
                 const bool all_move = pass >= 16; // (the last passes: the held one gives way too)
                 bool moved = false;
-                for (std::size_t i = 0; i < kItems; ++i)
-                    for (std::size_t j = i + 1; j < kItems; ++j) {
+                for (std::size_t i = 0; i < items(); ++i)
+                    for (std::size_t j = i + 1; j < items(); ++j) {
                         float dx = x_of(j) - x_of(i), dy = y_of(j) - y_of(i), d = std::hypot(dx, dy);
                         const float need = r_of(i) + r_of(j) + gap;
                         if (d >= need) continue;
@@ -106,15 +109,14 @@ public:
                         x_of(j) += dx / d * kj, y_of(j) += dy / d * kj;
                         moved = true;
                     }
-                for (std::size_t i = 0; i < kItems; ++i) { // (back inside the screen)
+                for (std::size_t i = 0; i < items(); ++i) { // (back inside the screen)
                     const float rr = r_of(i);
                     x_of(i) = std::clamp(x_of(i), safe.x + rr, std::max(safe.x + rr, right - rr));
                     y_of(i) = std::clamp(y_of(i), lo_y + rr, std::max(lo_y + rr, bottom - rr));
                 }
                 if (!moved) break;
             }
-            if (editing_)
-                for (std::size_t i = 0; i < kItems; ++i) place_[i] = {x_of(i) / w, y_of(i) / h};
+            if (editing_) take_places();
         }
         // Talk (team voice, held to talk: the owner, 2026-12-15): as Coin and Start, left of Coin wherever Coin is (no
         // place of its own to arrange); above it where the screen's edge leaves no room on its left
@@ -155,6 +157,7 @@ public:
             auto it = fingers_.find(id);
             if (it == fingers_.end()) return false;
             if (it->second.on == kOnPause && e.type == SDL_EVENT_FINGER_UP && within(pause_, x, y, 1.6f)) pause_tapped_ = true;
+            if (it->second.on == kOnSave && e.type == SDL_EVENT_FINGER_UP && within(save_, x, y, 1.4f)) save_tapped_ = true;
             fingers_.erase(it);
             return true;
         }
@@ -166,6 +169,7 @@ public:
             else if (within(small_[0], x, y, 1.4f)) f.on = kOnCoin;
             else if (within(small_[1], x, y, 1.4f)) f.on = kOnStart;
             else if (talk_shown_ && within(talk_, x, y, 1.4f)) f.on = kOnTalk;
+            else if (save_shown_ && within(save_, x, y, 1.4f)) f.on = kOnSave;
             else if ((x < w_ * 0.5f) == (stick_x_ < w_ * 0.5f)) {
                 // (the stick: its base where the thumb went down, or (fixed) where it's drawn; on the stick's half of
                 // the screen, the left unless the player moved it)
@@ -229,6 +233,12 @@ public:
         pause_tapped_ = false;
         return t;
     }
+    // Save tapped since the last call; whether it's shown.
+    bool take_save() { return std::exchange(save_tapped_, false); }
+    void set_save(bool shown) {
+        save_shown_ = shown;
+        if (!shown) save_tapped_ = false;
+    }
     bool touching() const { return !fingers_.empty(); }
     void release_all() { fingers_.clear(), drags_.clear(); } // (the menu opened, the app sent away: nothing stays held)
 
@@ -238,11 +248,10 @@ public:
         std::vector<Disc> v;
         if (editing_) {
             v.push_back({w_ / 2, h_ / 2, w_, kShade, "", false});
-            for (std::size_t i = 0; i < kItems; ++i) {
+            for (std::size_t i = 0; i < items(); ++i) {
                 bool held = false;
                 for (const auto& [id, d] : drags_) held |= d.item == static_cast<int>(i);
-                if (i < 4) v.push_back(buttons_[i]), v.back().down = held;
-                else if (i < 6) v.push_back(small_[i - 4]), v.back().down = held;
+                if (i != kStick) v.push_back(item(i)), v.back().down = held;
                 else {
                     v.push_back({stick_x_, stick_y_, stick_r_, kStickBase, "", held});
                     v.push_back({stick_x_, stick_y_, knob_r_, kStickKnob, "", held});
@@ -270,6 +279,12 @@ public:
             if (talk_shown_) {
                 Disc d = talk_;
                 d.down = talking();
+                v.push_back(d);
+            }
+            if (save_shown_) {
+                Disc d = save_;
+                for (const auto& [id, f] : fingers_)
+                    if (f.on == kOnSave) d.down = true;
                 v.push_back(d);
             }
             // the stick where a finger holds it; at rest, faint, in its place
@@ -300,14 +315,17 @@ public:
     void set_arrangement(const std::string& places, int button_size, int stick_size) {
         button_size_ = std::clamp(button_size, kSizeMin, kSizeMax);
         stick_size_ = std::clamp(stick_size, kSizeMin, kSizeMax);
-        custom_ = false;
+        custom_ = save_placed_ = false;
         if (places.empty()) return;
         std::istringstream in(places);
         std::string pair;
         for (std::size_t i = 0; i < kItems; ++i) {
             float x = 0, y = 0;
-            if (!(in >> pair) || std::sscanf(pair.c_str(), "%f,%f", &x, &y) != 2 || !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
-                return;
+            if (!(in >> pair) || std::sscanf(pair.c_str(), "%f,%f", &x, &y) != 2 || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
+                if (i != kSave) return;
+                break; // (kept before there was a Save button, or it was never moved: seven places)
+            }
+            if (i == kSave) save_placed_ = true;
             place_[i] = {x, y};
         }
         custom_ = true;
@@ -317,10 +335,11 @@ public:
         if (!custom_) return {};
         std::string s;
         char pair[32];
-        for (std::size_t i = 0; i < kItems; ++i) {
-            const float x = i < 4 ? buttons_[i].x : i < 6 ? small_[i - 4].x : stick_x_;
-            const float y = i < 4 ? buttons_[i].y : i < 6 ? small_[i - 4].y : stick_y_;
-            std::snprintf(pair, sizeof pair, "%s%.4f,%.4f", i ? " " : "", static_cast<double>(x / w_), static_cast<double>(y / h_));
+        for (std::size_t i = 0; i < (save_placed_ ? kItems : kSave); ++i) {
+            const Disc d = item(i);
+            const bool hidden = i == kSave && !save_shown_; // (its place kept while it's off)
+            std::snprintf(pair, sizeof pair, "%s%.4f,%.4f", i ? " " : "", static_cast<double>(hidden ? place_[i][0] : d.x / w_),
+                          static_cast<double>(hidden ? place_[i][1] : d.y / h_));
             s += pair;
         }
         return s;
@@ -347,9 +366,15 @@ private:
     // Left to right (the owner, 2026-12-08: Shift, Beat, Charge, Jump)
     static constexpr const char* kButtonLabels[4] = {"SHIFT", "BEAT", "CHARGE", "JUMP"};
     static constexpr Action kButtonActions[4] = {Action::Shift, Action::Beat, Action::Charge, Action::Jump};
-    static constexpr int kOnStick = -1, kOnCoin = -2, kOnStart = -3, kOnPause = -4, kOnTalk = -5;
-    // (the parts arranged: the four buttons, Coin, Start, the stick)
-    static constexpr std::size_t kItems = 7;
+    static constexpr int kOnStick = -1, kOnCoin = -2, kOnStart = -3, kOnPause = -4, kOnTalk = -5, kOnSave = -6;
+    // (the parts arranged: the four buttons, Coin, Start, the stick, Save)
+    static constexpr std::size_t kStick = 6, kSave = 7, kItems = 8;
+    std::size_t items() const { return save_shown_ ? kItems : kSave; } // (Save only while it's on)
+    Disc item(std::size_t i) const {
+        return i < 4 ? buttons_[i] : i < kStick ? small_[i - 4] : i == kStick ? Disc{stick_x_, stick_y_, stick_r_, kStickBase} : save_;
+    }
+    float& x_of(std::size_t i) { return i < 4 ? buttons_[i].x : i < kStick ? small_[i - 4].x : i == kStick ? stick_x_ : save_.x; }
+    float& y_of(std::size_t i) { return i < 4 ? buttons_[i].y : i < kStick ? small_[i - 4].y : i == kStick ? stick_y_ : save_.y; }
     static constexpr int kSizeMin = 60, kSizeMax = 160, kSizeStep = 10;
     // (no part's top above this, in dp from the safe area's top: the menu's button and the arranging bar are there)
     static constexpr float kTopKept = 110;
@@ -416,16 +441,14 @@ private:
         // the nearest part within reach
         int best = -1;
         float best_d = 0;
-        for (std::size_t i = 0; i < kItems; ++i) {
-            const Disc& d = i < 4 ? buttons_[i] : i < 6 ? small_[i - 4] : Disc{stick_x_, stick_y_, stick_r_, kStickBase, "", false, 0};
+        for (std::size_t i = 0; i < items(); ++i) {
+            const Disc d = item(i);
             const float dist = std::hypot(x - d.x, y - d.y);
             if (dist <= d.r * (i < 4 || i == 6 ? 1.1f : 1.4f) && (best < 0 || dist < best_d)) best = static_cast<int>(i), best_d = dist;
         }
         if (best >= 0) {
             const std::size_t i = static_cast<std::size_t>(best);
-            const float cx = i < 4 ? buttons_[i].x : i < 6 ? small_[i - 4].x : stick_x_;
-            const float cy = i < 4 ? buttons_[i].y : i < 6 ? small_[i - 4].y : stick_y_;
-            drags_[id] = {best, cx - x, cy - y};
+            drags_[id] = {best, x_of(i) - x, y_of(i) - y};
         }
         return true;
     }
@@ -435,16 +458,15 @@ private:
         case kButtonsBigger: button_size_ = std::min(kSizeMax, button_size_ + kSizeStep); break;
         case kStickSmaller: stick_size_ = std::max(kSizeMin, stick_size_ - kSizeStep); break;
         case kStickBigger: stick_size_ = std::min(kSizeMax, stick_size_ + kSizeStep); break;
-        case kReset: custom_ = false, button_size_ = 100, stick_size_ = 100, drags_.clear(); break;
+        case kReset: custom_ = save_placed_ = false, button_size_ = 100, stick_size_ = 100, drags_.clear(); break;
         case kDone: done_ = true; break;
         case kNone: break;
         }
     }
     // (the places now, as the player's own)
     void take_places() {
-        for (std::size_t i = 0; i < kItems; ++i)
-            place_[i] = {(i < 4 ? buttons_[i].x : i < 6 ? small_[i - 4].x : stick_x_) / w_,
-                         (i < 4 ? buttons_[i].y : i < 6 ? small_[i - 4].y : stick_y_) / h_};
+        for (std::size_t i = 0; i < items(); ++i) place_[i] = {x_of(i) / w_, y_of(i) / h_};
+        if (save_shown_) save_placed_ = true;
         custom_ = true;
     }
 
@@ -468,6 +490,8 @@ private:
     Disc pause_{};
     Disc talk_{};
     bool talk_shown_ = false;
+    Disc save_{};
+    bool save_shown_ = false, save_tapped_ = false, save_placed_ = false; // (save_placed_: the player moved it)
     std::map<SDL_FingerID, Finger> fingers_;
     bool pause_tapped_ = false;
     // the arrangement

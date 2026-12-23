@@ -3282,6 +3282,9 @@ int main(int argc, char** argv) {
             menu_ready = menu.init(gpu_device->get(), window);
             if (menu_ready) {
                 menu.set_footer(std::string("Spikeout: Final Edition recomp ") + net::kVersion);
+                // (a Back button on every page: some had no other way out for a finger; SPIKEOUT_TEST_TOUCH_BACK=1: the
+                // same on a computer, to see it)
+                menu.set_touch_back(kTouchDevice || std::getenv("SPIKEOUT_TEST_TOUCH_BACK") != nullptr);
                 presenter->overlay = [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t w, uint32_t h) {
                     menu.render(cmd, swapchain, w, h);
                 };
@@ -4206,7 +4209,8 @@ int main(int argc, char** argv) {
             shared.last_state = path; // (F10 pressed twice: this one again)
         }
         undo_until = kept ? std::chrono::steady_clock::now() + std::chrono::seconds(5) : std::chrono::steady_clock::time_point{};
-        shared.say(kept && !hotkey_name(tools::Hotkey::Save).empty()
+        const bool no_keys = kTouchDevice && !SDL_HasKeyboard() && gamepads.empty(); // (nothing to press: not said)
+        shared.say(kept && !no_keys && !hotkey_name(tools::Hotkey::Save).empty()
                        ? "LOADED " + which + "  \xC2\xB7  " + hotkey_caps(tools::Hotkey::Save) + " GOES BACK"
                        : "LOADED " + which,
                    5);
@@ -4214,6 +4218,28 @@ int main(int argc, char** argv) {
                     kept ? ")" : "");
     };
     std::string pending_load, pending_load_which; // (the Saves page's choice: loaded once the menu has closed)
+    bool pending_save = false; // (a touch device's Save button there: saved once the menu has closed)
+    // (a touch device: the game saved by a finger too, from the menu or a button on the screen;
+    // SPIKEOUT_TEST_TOUCH_BACK=1: the same on a computer, to see it)
+    const bool touch_menu = kTouchDevice || std::getenv("SPIKEOUT_TEST_TOUCH_BACK") != nullptr;
+    auto can_save = [&] { return boards == 1 && !shared.netplay && !shared.direct; };
+    // One cabinet saved at the end of its next frame: F9, the menu's Save game and the touch controls' Save.
+    auto save_now = [&] {
+#ifdef SPIKEOUT_GPU
+        // (its small picture for the Saves page, the picture's shape, 160 wide: as the save is made; not while
+        // an F12 screenshot is on its way, the presenter drawing one at a time)
+        if (on_gpu && presenter && pending_shot.empty() && !thumb_wanted) {
+            const int sides = shared.gpu_3d && real3d_gpu ? real3d_gpu->extend() : 0;
+            const int pw = shared.gpu_3d ? kWidth + 2 * sides : width, ph = shared.gpu_3d ? kHeight : height;
+            presenter->request_capture(160, std::max(1, 160 * ph / std::max(1, pw)));
+            thumb_wanted = true, thumb_pixels.clear(), thumb_saves_before = shared.saves_done;
+            std::lock_guard<std::mutex> guard(shared.lock);
+            shared.just_saved.clear();
+        }
+#endif
+        shared.save_request = true;
+        std::printf("spikeout: saving at the end of the frame\n");
+    };
     // The Saves page's rows (release 6, docs/ROADMAP.md): F9's saves in the saves folder (spikeout-<frame>.state, not the
     // undo's nor a network game's), newest first, each header read once (kept by its time and size).
     struct SaveInfo {
@@ -5109,6 +5135,18 @@ int main(int argc, char** argv) {
                                    changed();
                                    menu.refresh();
                                }});
+        if (player == 0 && touch_menu) {
+            p.items.push_back({"Save button on screen",
+                               "A small Save button with the touch controls, under the menu's button: a tap saves the game as it "
+                               "is. Not in network or Arcade link games.",
+                               [&] { return on_off(settings.touch_save); },
+                               [&](int) {
+                                   settings.touch_save = !settings.touch_save;
+                                   changed();
+                                   menu.refresh();
+                               }});
+            p.items.back().toggle = true; // (a switch)
+        }
         // (the touch buttons arranged: the menu closes, the game stays paused, Done comes back here; a computer's
         // only while its touch buttons are shown, with the mouse)
         if (player == 0 && (kTouchDevice || settings.touch_controls != 2))
@@ -5805,17 +5843,34 @@ int main(int argc, char** argv) {
         p.items.push_back({"Cancel", "", {}, {}, [&] { menu.pop(); }});
         return p;
     };
-    std::function<ui::MenuPage()> saves_page = [&] {
+    // (a touch device with nothing else connected: the pages name no keys)
+    auto fingers_only = [&, touch_menu] { return touch_menu && gamepads.empty() && !(kTouchDevice && SDL_HasKeyboard()); };
+    std::function<ui::MenuPage()> saves_page;
+    // Back to the list, made again, from the pages over it.
+    auto to_saves = [&] {
+        while (menu.depth() > 1 && menu.top_name() != "Saves") menu.pop();
+        menu.replace(saves_page());
+    };
+    saves_page = [&, touch_menu] {
+        const bool fingers = fingers_only();
         ui::MenuPage p{"Saves",
                        hotkey_text(tools::Hotkey::Save) + " saves the game as it is. Enter: load (" + hotkey_text(tools::Hotkey::Save) +
                            " within 5 seconds goes back). Delete: remove.",
                        {}};
+        if (fingers) p.note = "Tap a save to load it or delete it.";
         if (netgame) {
             p.items.push_back({"Saves are for single-player games", "Not in network play.", {}, {}, {}, true});
             return p;
         }
         const auto saves = list_saves();
-        if (saves.empty()) p.items.push_back({"No saves yet: " + hotkey_text(tools::Hotkey::Save) + " saves the game as it is", "", {}, {}, {}, true});
+        if (touch_menu && can_save()) {
+            p.items.push_back({"Save game", "Saves the game as it is and goes back to it.", {}, {}, [&] {
+                                   pending_save = true;
+                                   menu.close();
+                               }});
+        }
+        if (saves.empty() && fingers) p.items.push_back({"No saves yet", "", {}, {}, {}, true});
+        else if (saves.empty()) p.items.push_back({"No saves yet: " + hotkey_text(tools::Hotkey::Save) + " saves the game as it is", "", {}, {}, {}, true});
         for (const auto& [path, info] : saves) {
             // ("—": a save from before release 6, where unknown; outside play: the title, the demo, a player choosing)
             std::string label = info.stage ? playing_text(info.stage, info.area) : info.placed ? "Not in play (title or demo)" : "\xE2\x80\x94";
@@ -5845,45 +5900,59 @@ int main(int argc, char** argv) {
                                          : "Enter loads it (the game as it is now is kept a few seconds: " +
                                                hotkey_text(tools::Hotkey::Save) +
                                                " goes back). Delete (pad: Y) removes it, after asking.",
-                            what.empty() ? std::function<std::string()>() : [what] { return what; }, {},
-                            [&, path, info, which] {
-                                if (info.damaged) return;
-                                auto go = [&, path, which] {
-                                    std::optional<uint64_t> frame;
-                                    bool other = false;
-                                    if (const std::string why = check_state(path, frame, other); !why.empty()) {
-                                        shared.say("CAN'T LOAD: " + why, 5);
-                                        mark_damaged(path); // (greyed out from now on)
-                                        menu.replace(saves_page());
-                                        return;
-                                    }
-                                    pending_load = path, pending_load_which = which;
-                                    menu.close();
-                                };
-                                if (info.other)
-                                    menu.push(confirm_page("Another version's save",
-                                                           "This save is from another version of the game: it may not load as it was.",
-                                                           "Load it anyway", go));
-                                else
-                                    go();
-                            },
-                            false,
-                            [&, path] {
-                                menu.push(confirm_page("Delete the save", "Delete this save? It can't be brought back.", "Delete", [&, path] {
-                                    namespace fs = std::filesystem;
-                                    std::error_code ec;
-                                    fs::remove(tools::utf8_path(path), ec);
-                                    fs::remove(tools::utf8_path(path.substr(0, path.size() - 6) + ".png"), ec);
-                                    save_infos.erase(path);
-                                    {
-                                        std::lock_guard<std::mutex> guard(shared.lock);
-                                        if (shared.last_state == path) shared.last_state.clear();
-                                    }
-                                    std::printf("spikeout: deleted the save %s\n", path.c_str());
-                                    menu.pop();
-                                    menu.replace(saves_page());
-                                }));
-                            }};
+                            what.empty() ? std::function<std::string()>() : [what] { return what; }, {}, {}, false, {}};
+            const std::function<void()> load = [&, path, info, which] {
+                if (info.damaged) return;
+                auto go = [&, path, which] {
+                    std::optional<uint64_t> frame;
+                    bool other = false;
+                    if (const std::string why = check_state(path, frame, other); !why.empty()) {
+                        shared.say("CAN'T LOAD: " + why, 5);
+                        mark_damaged(path); // (greyed out from now on)
+                        to_saves();
+                        return;
+                    }
+                    pending_load = path, pending_load_which = which;
+                    menu.close();
+                };
+                if (info.other)
+                    menu.push(confirm_page("Another version's save",
+                                           "This save is from another version of the game: it may not load as it was.",
+                                           "Load it anyway", go));
+                else
+                    go();
+            };
+            const std::function<void()> remove = [&, path] {
+                menu.push(confirm_page("Delete the save", "Delete this save? It can't be brought back.", "Delete", [&, path] {
+                    namespace fs = std::filesystem;
+                    std::error_code ec;
+                    fs::remove(tools::utf8_path(path), ec);
+                    fs::remove(tools::utf8_path(path.substr(0, path.size() - 6) + ".png"), ec);
+                    save_infos.erase(path);
+                    {
+                        std::lock_guard<std::mutex> guard(shared.lock);
+                        if (shared.last_state == path) shared.last_state.clear();
+                    }
+                    std::printf("spikeout: deleted the save %s\n", path.c_str());
+                    to_saves();
+                }));
+            };
+            // (a tap has no Delete key beside it: it asks which. Enter and a pad's A load at once, as ever)
+            it.activate = [&, touch_menu, load, remove, label, when, damaged = info.damaged] {
+                if (!touch_menu || !menu.by_touch()) return load();
+                ui::MenuPage c{when, "", {}};
+                c.items.push_back({label, "", {}, {}, {}, true});
+                if (damaged) c.items.push_back({"This save is damaged: it can't be loaded.", "", {}, {}, {}, true});
+                else c.items.push_back({"Load", "Goes on from this save. The game as it is now is lost unless you save it first.", {}, {}, load});
+                c.items.push_back({"Delete", "Removes this save, after asking.", {}, {}, remove});
+                c.items.push_back(back_item());
+                menu.push(std::move(c));
+            };
+            it.clear = remove;
+            if (fingers)
+                it.help = info.damaged ? "This save is damaged: it can't be loaded. Tap it to delete it."
+                          : info.other ? "Made by another version of the game: it may not load as it was. Tap it to load it or delete it."
+                                       : "Tap it to load it or delete it.";
             it.tall = true, it.dim = info.damaged, it.detail = when + (info.frame_known ? "  \xC2\xB7  played " + std::string(played) : "");
             if (std::error_code ec; std::filesystem::exists(tools::utf8_path(path.substr(0, path.size() - 6) + ".png"), ec))
                 it.image = path.substr(0, path.size() - 6) + ".png";
@@ -6036,7 +6105,7 @@ int main(int argc, char** argv) {
                                if (!SDL_OpenURL(url.c_str())) std::printf("spikeout: can't open %s: %s\n", url.c_str(), SDL_GetError());
                            }});
         if (boards == 1) // (one cabinet's saves: F10 opens the same page)
-            p.items.push_back({"Saves", "Your save states (" + hotkey_text(tools::Hotkey::Save) + " saves one, " + hotkey_text(tools::Hotkey::Load) + " opens this list): load or delete one.", {}, {},
+            p.items.push_back({"Saves", fingers_only() ? std::string("Your save states: save the game, load or delete a save.") : "Your save states (" + hotkey_text(tools::Hotkey::Save) + " saves one, " + hotkey_text(tools::Hotkey::Load) + " opens this list): load or delete one.", {}, {},
                                [&] { menu.push(saves_page()); }});
         if (net::report::available()) { // (the same as Network play's: the question covers every problem since 2026-11-12)
             p.items.push_back({"Send reports", kSendReportsText, [&] { return on_off(settings.send_reports >= 1); },
@@ -6812,6 +6881,11 @@ int main(int argc, char** argv) {
                                },
                                {}, [&] { menu.push(lobby_page()); }});
         p.items.push_back({"Resume", "Back to the game.", {}, {}, [&] { menu.close(); }});
+        if (touch_menu && can_save()) // (a finger has no F9; the saves made are in Game > Saves)
+            p.items.push_back({"Save game", "Saves the game as it is and goes back to it. Game > Saves loads it.", {}, {}, [&] {
+                                   pending_save = true;
+                                   menu.close();
+                               }});
         if (newer_version)
             p.items.push_back({"Version " + newer_version->version + " is out",
                                "This is version " + std::string(net::kVersion) +
@@ -7059,6 +7133,12 @@ int main(int argc, char** argv) {
                         m.button.x = mx, m.button.y = my;
                     }
                     SDL_PushEvent(&m);
+                    // (and the finger itself, as a touch screen sends both: the touch controls take it, the menu closed)
+                    if (type == SDL_EVENT_MOUSE_MOTION) return;
+                    SDL_Event f{};
+                    f.type = type == SDL_EVENT_MOUSE_BUTTON_DOWN ? SDL_EVENT_FINGER_DOWN : SDL_EVENT_FINGER_UP;
+                    f.tfinger.windowID = SDL_GetWindowID(window), f.tfinger.fingerID = 50, f.tfinger.x = x, f.tfinger.y = y;
+                    SDL_PushEvent(&f);
                 };
                 if (!down && gone >= sec) {
                     down = true;
@@ -7372,20 +7452,7 @@ int main(int argc, char** argv) {
                     shared.say("BACK TO THE GAME BEFORE THE LOAD");
                     std::printf("spikeout: back to the game before the load (%s)\n", undo_state.c_str());
                 } else if (boards == 1) {
-#ifdef SPIKEOUT_GPU
-                    // (its small picture for the Saves page, the picture's shape, 160 wide: as the save is made; not while
-                    // an F12 screenshot is on its way, the presenter drawing one at a time)
-                    if (on_gpu && presenter && pending_shot.empty() && !thumb_wanted) {
-                        const int sides = shared.gpu_3d && real3d_gpu ? real3d_gpu->extend() : 0;
-                        const int pw = shared.gpu_3d ? kWidth + 2 * sides : width, ph = shared.gpu_3d ? kHeight : height;
-                        presenter->request_capture(160, std::max(1, 160 * ph / std::max(1, pw)));
-                        thumb_wanted = true, thumb_pixels.clear(), thumb_saves_before = shared.saves_done;
-                        std::lock_guard<std::mutex> guard(shared.lock);
-                        shared.just_saved.clear();
-                    }
-#endif
-                    shared.save_request = true;
-                    std::printf("spikeout: saving at the end of the frame\n");
+                    save_now();
                 } else {
                     shared.say("SAVE STATES ARE FOR ONE CABINET");
                 }
@@ -7597,6 +7664,10 @@ int main(int argc, char** argv) {
             }
             menu_was_open = menu_open;
         }
+        if (pending_save && !menu_open && !shared.paused) { // (the Saves page's button: the same)
+            pending_save = false;
+            if (can_save()) save_now();
+        }
         // (a save chosen on the Saves page: loaded now the menu has closed and the game runs again)
         if (!pending_load.empty() && !menu_open && !shared.paused) {
             load_save(std::exchange(pending_load, {}), pending_load_which);
@@ -7620,7 +7691,9 @@ int main(int argc, char** argv) {
             if (SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0)
                 safe_px = {static_cast<float>(safe.x) * density, static_cast<float>(safe.y) * density,
                            static_cast<float>(safe.w) * density, static_cast<float>(safe.h) * density};
+            touch.set_save(touch_menu && settings.touch_save && can_save());
             touch.layout(static_cast<float>(pw), static_cast<float>(ph), safe_px, density);
+            if (touch.take_save() && !menu.is_open() && !editing) save_now();
             touch.set_fixed_stick(settings.touch_stick_fixed);
             // (tests: SPIKEOUT_TEST_ARRANGE=1 starts arranging the touch buttons once the game shows its first picture,
             // then, with fingers made as SDL's (the iPad's path), drags Jump onto Beat and the stick up and right,

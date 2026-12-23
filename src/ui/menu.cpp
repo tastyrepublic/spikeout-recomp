@@ -849,8 +849,64 @@ void Menu::set_fps(const std::string& text) {
     show_corner();
 }
 
+// ---- A touch device's Back button (set_touch_back) ----
+void Menu::set_touch_back(bool on) {
+    touch_back_ = on;
+    if (open_) show_back();
+}
+
+void Menu::show_back() {
+    Rml::Element* b = impl_->doc ? impl_->doc->GetElementById("back") : nullptr;
+    if (!b) return;
+    // (the main page, the one with no name: its first row is Resume)
+    back_shown_ = touch_back_ && !stack_.empty() && (stack_.size() > 1 || !stack_.back().name.empty() || capture_);
+    if (!back_shown_) back_down_ = false;
+    b->SetProperty("display", back_shown_ ? "block" : "none");
+    b->SetClass("down", back_down_);
+    b->SetInnerRML(capture_ ? "CANCEL" : "&lt;&nbsp;&nbsp;BACK");
+}
+
+bool Menu::back_at(float x, float y) const {
+    Rml::Element* b = back_shown_ ? impl_->doc->GetElementById("back") : nullptr;
+    if (!b) return false;
+    const float more = 6 * impl_->ratio; // (a little round it too, for a finger: nothing else there takes a tap)
+    const Rml::Vector2f o = b->GetAbsoluteOffset(Rml::BoxArea::Border), s = b->GetBox().GetSize(Rml::BoxArea::Border);
+    return x >= o.x - more && y >= o.y - more && x < o.x + s.x + more && y < o.y + s.y + more;
+}
+
+// Its press: taken before the page's own (a capture and a text page take or leave the pointer as they like); acts as it's
+// let go on it, so a finger can slide off.
+bool Menu::back_event(const SDL_Event& e) {
+    const bool motion = e.type == SDL_EVENT_MOUSE_MOTION;
+    if (!motion && ((e.type != SDL_EVENT_MOUSE_BUTTON_DOWN && e.type != SDL_EVENT_MOUSE_BUTTON_UP) || e.button.button != SDL_BUTTON_LEFT))
+        return false;
+    if (e.type != SDL_EVENT_MOUSE_BUTTON_DOWN && !back_down_) return false;
+    float x = motion ? e.motion.x : e.button.x, y = motion ? e.motion.y : e.button.y;
+    to_page(motion ? e.motion.windowID : e.button.windowID, x, y);
+    const bool on = back_at(x, y);
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !on) {
+        back_down_ = false;
+        return false;
+    }
+    if (e.type != SDL_EVENT_MOUSE_BUTTON_UP) {
+        back_down_ = true;
+        impl_->doc->GetElementById("back")->SetClass("down", on);
+        return true;
+    }
+    back_down_ = false;
+    impl_->ctx->ProcessMouseMove(-1, -1, 0); // (a finger lifted: no pointer stays behind)
+    if (on && !capture_) {
+        pop();
+    } else {
+        if (on) capture_ = nullptr;
+        build();
+    }
+    return true;
+}
+
 void Menu::open(MenuPage root) {
     if (!impl_->doc) return;
+    back_down_ = false;
     stack_ = {std::move(root)};
     selected_stack_.clear();
     selected_ = first_selectable(stack_.back());
@@ -866,12 +922,14 @@ void Menu::close() {
     impl_->doc->Hide();
     open_ = false;
     pressed_ = false, refresh_due_ = false, held_page_.reset();
+    back_down_ = false;
     stack_.clear();
     if (text_input_on_) SDL_StopTextInput(impl_->window), text_input_on_ = false;
     SDL_HideCursor();
 }
 
 void Menu::push(MenuPage page) {
+    back_down_ = false; // (another page: not the one pressed)
     selected_stack_.push_back(selected_);
     stack_.push_back(std::move(page));
     selected_ = first_selectable(stack_.back());
@@ -880,6 +938,7 @@ void Menu::push(MenuPage page) {
 
 void Menu::pop() {
     capture_ = nullptr;
+    back_down_ = false;
     if (stack_.size() <= 1) {
         close();
         return;
@@ -938,6 +997,7 @@ void Menu::released() {
 
 void Menu::build() {
     const MenuPage& p = stack_.back();
+    show_back();
     std::string crumb;
     for (size_t i = 1; i < stack_.size(); i++) crumb += (i > 1 ? "  /  " : "") + stack_[i].name;
     impl_->doc->GetElementById("crumb")->SetInnerRML(escape(crumb));
@@ -1335,6 +1395,7 @@ void Menu::scroll_to_selected() {
 void Menu::capture(std::string prompt, std::function<bool(const SDL_Event&)> on_event) {
     capture_prompt_ = std::move(prompt);
     capture_ = std::move(on_event);
+    show_back();
     show_help();
 }
 
@@ -1451,6 +1512,8 @@ void Menu::activate() {
 bool Menu::handle_event(const SDL_Event& e) {
     if (!open_) return false;
     if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) mouse_moved_ = false;
+    if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) press_touch_ = false;
+    if (back_shown_ && back_event(e)) return true;
     if (capture_) {
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN:

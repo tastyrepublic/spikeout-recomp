@@ -9,6 +9,7 @@
 	<!-- one column, top to bottom, each part in its own space: nothing can overlap -->
 	<div id="panel">
 		<div id="title">PAUSED</div>
+		<div id="back"></div><!-- a touch device's (Menu::set_touch_back), in the title's row -->
 		<div id="crumb"></div>
 		<div id="rows"></div>
 		<div id="qrbox"></div><!-- a page's QR code (MenuPage::qr), beside the rows -->

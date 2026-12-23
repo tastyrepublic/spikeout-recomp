@@ -43,6 +43,24 @@ div { display: block; }
 	border-bottom: 3dp #ff6a1f;
 }
 
+/* A touch device's Back (Menu::set_touch_back): in the title's row, which no page's own content reaches, in the title's
+   own letters (the owner: an outlined pill didn't match the menu); its box as tall as the row, 48dp, for a finger. */
+#back {
+	display: none;
+	position: absolute;
+	right: 0; top: 0;
+	width: 150dp;
+	height: 48dp;
+	line-height: 48dp;
+	text-align: right;
+	font-size: 32dp;
+	font-weight: bold;
+	font-style: italic;
+	color: #ff6a1f;
+}
+
+#back.down { color: #ffd0a0; }
+
 #crumb {
 	height: 24dp;
 	line-height: 24dp;
