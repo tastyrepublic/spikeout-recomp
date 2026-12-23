@@ -371,7 +371,7 @@ private:
     static constexpr std::size_t kStick = 6, kSave = 7, kItems = 8;
     std::size_t items() const { return save_shown_ ? kItems : kSave; } // (Save only while it's on)
     Disc item(std::size_t i) const {
-        return i < 4 ? buttons_[i] : i < kStick ? small_[i - 4] : i == kStick ? Disc{stick_x_, stick_y_, stick_r_, kStickBase} : save_;
+        return i < 4 ? buttons_[i] : i < kStick ? small_[i - 4] : i == kStick ? Disc{stick_x_, stick_y_, stick_r_, kStickBase, ""} : save_;
     }
     float& x_of(std::size_t i) { return i < 4 ? buttons_[i].x : i < kStick ? small_[i - 4].x : i == kStick ? stick_x_ : save_.x; }
     float& y_of(std::size_t i) { return i < 4 ? buttons_[i].y : i < kStick ? small_[i - 4].y : i == kStick ? stick_y_ : save_.y; }

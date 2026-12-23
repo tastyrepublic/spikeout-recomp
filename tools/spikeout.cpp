@@ -5844,14 +5844,14 @@ int main(int argc, char** argv) {
         return p;
     };
     // (a touch device with nothing else connected: the pages name no keys)
-    auto fingers_only = [&, touch_menu] { return touch_menu && gamepads.empty() && !(kTouchDevice && SDL_HasKeyboard()); };
+    auto fingers_only = [&] { return touch_menu && gamepads.empty() && !(kTouchDevice && SDL_HasKeyboard()); };
     std::function<ui::MenuPage()> saves_page;
     // Back to the list, made again, from the pages over it.
     auto to_saves = [&] {
         while (menu.depth() > 1 && menu.top_name() != "Saves") menu.pop();
         menu.replace(saves_page());
     };
-    saves_page = [&, touch_menu] {
+    saves_page = [&] {
         const bool fingers = fingers_only();
         ui::MenuPage p{"Saves",
                        hotkey_text(tools::Hotkey::Save) + " saves the game as it is. Enter: load (" + hotkey_text(tools::Hotkey::Save) +
@@ -5938,7 +5938,7 @@ int main(int argc, char** argv) {
                 }));
             };
             // (a tap has no Delete key beside it: it asks which. Enter and a pad's A load at once, as ever)
-            it.activate = [&, touch_menu, load, remove, label, when, damaged = info.damaged] {
+            it.activate = [&, load, remove, label, when, damaged = info.damaged] {
                 if (!touch_menu || !menu.by_touch()) return load();
                 ui::MenuPage c{when, "", {}};
                 c.items.push_back({label, "", {}, {}, {}, true});
