@@ -858,12 +858,20 @@ void Menu::set_touch_back(bool on) {
 void Menu::show_back() {
     Rml::Element* b = impl_->doc ? impl_->doc->GetElementById("back") : nullptr;
     if (!b) return;
-    // (the main page, the one with no name: its first row is Resume)
-    back_shown_ = touch_back_ && !stack_.empty() && (stack_.size() > 1 || !stack_.back().name.empty() || capture_);
+    // (not on the main page, the one with no name, whose first row is Resume; nor on a page with a Back or a Cancel of its
+    // own, among its rows or an on-screen keyboard's keys: the owner, one is enough)
+    back_shown_ = touch_back_ && !stack_.empty();
+    if (back_shown_ && !capture_) {
+        const MenuPage& p = stack_.back();
+        const bool own = p.code || std::any_of(p.items.begin(), p.items.end(), [](const MenuItem& i) {
+                             return !i.info && (i.label == "Back" || i.label == "Cancel");
+                         });
+        back_shown_ = !own && (stack_.size() > 1 || !p.name.empty());
+    }
     if (!back_shown_) back_down_ = false;
     b->SetProperty("display", back_shown_ ? "block" : "none");
     b->SetClass("down", back_down_);
-    b->SetInnerRML(capture_ ? "CANCEL" : "&lt;&nbsp;&nbsp;BACK");
+    b->SetInnerRML(capture_ ? "CANCEL" : "<span>&lt;</span>&nbsp;&nbsp;BACK");
 }
 
 bool Menu::back_at(float x, float y) const {

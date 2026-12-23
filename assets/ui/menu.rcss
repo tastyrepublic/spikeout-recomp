@@ -61,6 +61,9 @@ div { display: block; }
 
 #back.down { color: #ffd0a0; }
 
+/* (the font's "<" sits lower than its capitals) */
+#back span { position: relative; top: -1dp; }
+
 #crumb {
 	height: 24dp;
 	line-height: 24dp;

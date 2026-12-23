@@ -181,9 +181,9 @@ public:
     void shutdown();
     const std::string& error() const { return error_; }
     void set_footer(const std::string& text); // the small line at the bottom (version)
-    // A touch device's: a Back button at the panel's top right on every page but the main one (whose first row is
-    // Resume), always there however far the page is scrolled: what Esc and a pad's B do, for a finger alone. While a
-    // key or a button is waited for (capture), it cancels that.
+    // A touch device's: a Back button at the panel's top right on every page with no Back or Cancel of its own
+    // (nor on the main one, whose first row is Resume), always there however far the page is scrolled: what Esc and a
+    // pad's B do, for a finger alone. While a key or a button is waited for (capture), it cancels that.
     void set_touch_back(bool on);
     // The frame rate in the top right corner, shown with the menu closed
     // too (empty: none).

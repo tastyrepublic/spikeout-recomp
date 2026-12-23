@@ -6881,11 +6881,6 @@ int main(int argc, char** argv) {
                                },
                                {}, [&] { menu.push(lobby_page()); }});
         p.items.push_back({"Resume", "Back to the game.", {}, {}, [&] { menu.close(); }});
-        if (touch_menu && can_save()) // (a finger has no F9; the saves made are in Game > Saves)
-            p.items.push_back({"Save game", "Saves the game as it is and goes back to it. Game > Saves loads it.", {}, {}, [&] {
-                                   pending_save = true;
-                                   menu.close();
-                               }});
         if (newer_version)
             p.items.push_back({"Version " + newer_version->version + " is out",
                                "This is version " + std::string(net::kVersion) +
