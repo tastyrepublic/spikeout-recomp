@@ -177,6 +177,16 @@ public:
     // The friends button and its panel, shown with the menu (none: neither). Before the first open, after init.
     void set_friends(net::FriendsClient& client, FriendsHost host);
     void change_name() { if (friends_) friends_->change_name(); } // (the account's, in the panel)
+    void invite_friends() { if (friends_) friends_->show_friends(); }
+    // The friends list with nothing of the menu beside it, from the game (`root`: the page under it, shown if something the
+    // player does there opens one); closing it goes back to the game.
+    void open_friends(MenuPage root);
+    bool close_friends(); // (its hotkey again; false: not open that way)
+    // The friends button in the game too, with the menu closed (the player's choice). friends_button: a mouse or finger
+    // event with the menu closed; pressed: the button was, open_friends it.
+    void set_friends_in_game(bool on) { friends_in_game_ = on; }
+    enum class FriendsButton { none, used, pressed };
+    FriendsButton friends_button(const SDL_Event& e);
     void friends_news() { if (friends_) friends_->news(); } // (each loop: its notices with the menu closed)
     void set_footer(const std::string& text); // the small line at the bottom (version)
     // The frame rate in the top right corner, shown with the menu closed
@@ -266,6 +276,12 @@ private:
     bool side_on_ = false;
     std::string side_fx_rml_;
     std::unique_ptr<FriendsPanel> friends_;
+    bool friends_in_game_ = false, alone_ = false; // (alone_: only the friends list shown, the menu's page hidden)
+    bool beside_ = false;                          // (then: the left button went down beside the list)
+    void set_alone(bool on);
+    void not_alone();
+    bool friends_down_ = false;
+    uint64_t cursor_until_ = 0; // (the pointer shown in the game while it moves, for the button; 0: hidden)
     bool highlighted() const { return !(friends_ && friends_->focused()); } // (one highlight: the panel's while it has the keys)
     void friends_focus(); // (it took the keys or gave them back, opened or closed)
     void text_input();    // SDL's text input on or off, as what has the keys needs it

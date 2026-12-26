@@ -63,6 +63,27 @@ async function player() {
 	};
 }
 
+test("a hidden country: told to nobody, as a host or a joiner, in the list neither", async () => {
+	const host = await player(), guest = await player(), open = await player();
+	host.send({ t: "hello", build: "hide", name: "Ann", hide_country: true });
+	assert.equal((await host.next("welcome")).country, "");
+	guest.send({ t: "hello", build: "hide", name: "Bo", hide_country: true });
+	assert.equal((await guest.next("welcome")).country, "");
+	open.send({ t: "hello", build: "hide", name: "Cy" });
+	const shown = (await open.next("welcome")).country; // (Cloudflare's, whatever wrangler dev says)
+	host.send({ t: "host", name: "Ann's", seats: 3, public: true, session: "77", port: 47000, candidates: [] });
+	const { code } = await host.next("hosted");
+	open.send({ t: "list", from: 0 });
+	assert.equal((await open.next("games")).games.find((g) => g.code === code).country, "");
+	guest.send({ t: "join", code, candidates: [] });
+	assert.equal((await guest.next("joining")).country, "");
+	assert.equal((await host.next("joiner")).country, "");
+	open.send({ t: "join", code, candidates: [] });
+	await open.next("joining");
+	assert.equal((await host.next("joiner")).country, shown); // (another's still told)
+	host.close(), guest.close(), open.close();
+});
+
 test("a public game listed (in progress too, while a cabinet is empty), joined by its code; a private one only by its code", async () => {
 	const host = await player();
 	host.send({ t: "hello", build: "b1", name: "Ann", version: "0.1.0" });

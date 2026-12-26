@@ -4356,7 +4356,23 @@ void Session::expect(const std::vector<Address>& addresses, const std::string& c
     Impl& m = *impl_;
     std::lock_guard guard(m.lock);
     std::erase_if(m.countries_said, [](const Impl::CountrySaid& c) { return c.until < Clock::now(); });
-    m.countries_said.push_back({addresses, two_letters(country), Clock::now() + std::chrono::seconds(60)});
+    const std::string letters = two_letters(country);
+    m.countries_said.push_back({addresses, letters, Clock::now() + std::chrono::seconds(60)});
+    // (they may have come in before the lobby's word of them, on a quick line: their flag then, and told to the others)
+    if (letters.empty() || !m.is_host) return;
+    const auto fill = [&](auto& p) {
+        const auto there = [&](const Address& a) {
+            return a.same_place(p.address) || std::any_of(p.candidates.begin(), p.candidates.end(), [&](const Address& b) { return a.same_place(b); });
+        };
+        if (!p.present || !p.country.empty() || std::none_of(addresses.begin(), addresses.end(), there)) return false;
+        p.country = letters;
+        return true;
+    };
+    bool filled = false;
+    for (uint8_t s = 0; s < m.seats; ++s)
+        if (s != m.my_seat && fill(m.peers[s])) filled = true;
+    for (auto& v : m.watchers) fill(v);
+    if (filled) m.send_all(m.roster_message());
 }
 
 std::array<bool, kMaxSeats> Session::relayed() const {

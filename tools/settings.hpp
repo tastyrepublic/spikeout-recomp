@@ -33,11 +33,11 @@ constexpr std::array<const char*, kActions> kActionKeys = {"coin", "start", "up"
 
 // The window's own keys (not the arcade's), the same for every player: a key each and a pad button each (issue 44).
 // The menu's are Esc (always: never lost) and Settings::pad_menu_button.
-enum class Hotkey { Save, Load, Screenshot, Talk, Count };
+enum class Hotkey { Save, Load, Screenshot, Talk, Friends, Count };
 constexpr std::size_t kHotkeys = static_cast<std::size_t>(Hotkey::Count);
-constexpr std::array<const char*, kHotkeys> kHotkeyNames = {"Save state", "Load state", "Screenshot", "Push-to-talk"};
-constexpr std::array<const char*, kHotkeys> kHotkeyKeys = {"save", "load", "screenshot", "talk"};
-constexpr std::array<int, kHotkeys> kDefaultHotkeys = {SDL_SCANCODE_F9, SDL_SCANCODE_F10, SDL_SCANCODE_F12, SDL_SCANCODE_T};
+constexpr std::array<const char*, kHotkeys> kHotkeyNames = {"Save state", "Load state", "Screenshot", "Push-to-talk", "Friends list"};
+constexpr std::array<const char*, kHotkeys> kHotkeyKeys = {"save", "load", "screenshot", "talk", "friends"};
+constexpr std::array<int, kHotkeys> kDefaultHotkeys = {SDL_SCANCODE_F9, SDL_SCANCODE_F10, SDL_SCANCODE_F12, SDL_SCANCODE_T, SDL_SCANCODE_F3};
 // Keys the window keeps for itself: Esc (the menu), F1 / F2 (the arcade's service and test buttons), F5-F8 (the
 // board shown, several cabinets in one window)
 constexpr bool reserved_key(int scancode) {
@@ -57,7 +57,7 @@ constexpr std::array<int, kActions> kDefaultPad = {
     pad_button(SDL_GAMEPAD_BUTTON_SOUTH),     pad_button(SDL_GAMEPAD_BUTTON_WEST),
     pad_button(SDL_GAMEPAD_BUTTON_EAST),      pad_button(SDL_GAMEPAD_BUTTON_NORTH)};
 // The hotkeys' pad buttons at first: Push-to-talk on the right stick pressed (as the DIY Game Lab fork's), the others none
-constexpr std::array<int, kHotkeys> kDefaultHotkeyPads = {0, 0, 0, pad_button(SDL_GAMEPAD_BUTTON_RIGHT_STICK)};
+constexpr std::array<int, kHotkeys> kDefaultHotkeyPads = {0, 0, 0, pad_button(SDL_GAMEPAD_BUTTON_RIGHT_STICK), 0};
 constexpr bool valid_pad_input(int code) {
     return (code >= 0 && code <= SDL_GAMEPAD_BUTTON_COUNT) || (code >= kPadAxis && code < kPadAxis + SDL_GAMEPAD_AXIS_COUNT * 2);
 }
@@ -98,6 +98,7 @@ struct Settings {
     int window_w = 0, window_h = 0, window_x = kNoPlace, window_y = kNoPlace;
     bool window_maximized = false;
     bool show_fps = false; // the frames shown a second, in a corner
+    bool show_friends = false; // the friends button in the game too, not only in the menu
     bool show_net = true;  // a network game's seats (players, their connection) under it
     bool check_updates = true; // at each start, ask GitHub whether a newer version is out (src/net/update.hpp)
     bool detailed_log = false; // the network and timing lines in spikeout.log too (SPIKEOUT_NET_DEBUG), from the next start
@@ -133,6 +134,7 @@ struct Settings {
     std::string player_name;
     // The friends account's name while this computer is logged in to one: the one the others see then ("": no account)
     std::string account_name;
+    bool hide_country = false; // (that account's Show my country is off: no flag in rooms either)
     int chinese_simplified = -1; // and which of its letters are shown there: 1 simplified, 0 traditional (-1: by the region)
     int chinese_way = -1; // how Chinese was last typed on a controller (ui::ChineseWay; -1: never)
     // The ROM set: its zip (spikeofe.zip) or the folder of its files, in UTF-8 (empty: not chosen yet; chosen at the
@@ -263,6 +265,7 @@ inline Settings load_settings(const std::string& path) {
     get("window_y", s.window_y, Settings::kNoPlace, 65536);
     get_bool("window_maximized", s.window_maximized);
     get_bool("show_fps", s.show_fps);
+    get_bool("show_friends", s.show_friends);
     get_bool("show_net", s.show_net);
     get_bool("check_updates", s.check_updates);
     get_bool("detailed_log", s.detailed_log);
@@ -273,6 +276,7 @@ inline Settings load_settings(const std::string& path) {
     if (auto it = v.find("rear_output"); it != v.end()) s.rear_output = it->second;
     if (auto it = v.find("player_name"); it != v.end()) s.player_name = clean_name(it->second);
     if (auto it = v.find("account_name"); it != v.end()) s.account_name = clean_name(it->second);
+    get_bool("hide_country", s.hide_country);
     get("chinese_way", s.chinese_way, -1, 3);
     get("chinese_simplified", s.chinese_simplified, -1, 1);
     if (auto it = v.find("rom_path"); it != v.end()) s.rom_path = it->second;
@@ -314,11 +318,15 @@ inline Settings load_settings(const std::string& path) {
         get(("hotkey_" + std::string(kHotkeyKeys[h])).c_str(), s.hotkey_keys[h], 0, SDL_SCANCODE_COUNT - 1);
         get(("hotkey_pad_" + std::string(kHotkeyKeys[h])).c_str(), s.hotkey_pads[h], 0, SDL_GAMEPAD_BUTTON_COUNT);
     }
-    for (std::size_t h = 0; h < kHotkeys; ++h) {
-        const int key = std::exchange(s.hotkey_keys[h], 0), pad = std::exchange(s.hotkey_pads[h], 0);
-        if (hotkey_key_allowed(s, h, key)) s.hotkey_keys[h] = key;
-        if (hotkey_pad_allowed(s, h, pad)) s.hotkey_pads[h] = pad;
-    }
+    // (those the file has first: a new version's hotkey never takes the key a player gave another)
+    const auto keys = std::exchange(s.hotkey_keys, {});
+    const auto pads = std::exchange(s.hotkey_pads, {});
+    for (const bool said : {true, false})
+        for (std::size_t h = 0; h < kHotkeys; ++h) {
+            const std::string name = kHotkeyKeys[h];
+            if (v.contains("hotkey_" + name) == said && hotkey_key_allowed(s, h, keys[h])) s.hotkey_keys[h] = keys[h];
+            if (v.contains("hotkey_pad_" + name) == said && hotkey_pad_allowed(s, h, pads[h])) s.hotkey_pads[h] = pads[h];
+        }
     return s;
 }
 
@@ -340,6 +348,7 @@ inline std::string settings_text(const Settings& s) {
     o << "window_y = " << s.window_y << "\n";
     o << "window_maximized = " << (s.window_maximized ? 1 : 0) << "\n";
     o << "show_fps = " << (s.show_fps ? 1 : 0) << "\n";
+    o << "show_friends = " << (s.show_friends ? 1 : 0) << "\n";
     o << "show_net = " << (s.show_net ? 1 : 0) << "\n";
     o << "check_updates = " << (s.check_updates ? 1 : 0) << "\n";
     o << "detailed_log = " << (s.detailed_log ? 1 : 0) << "\n";
@@ -349,6 +358,7 @@ inline std::string settings_text(const Settings& s) {
     o << "rear_output = " << s.rear_output << "\n";
     o << "player_name = " << s.player_name << "\n";
     o << "account_name = " << s.account_name << "\n";
+    o << "hide_country = " << s.hide_country << "\n";
     o << "chinese_way = " << s.chinese_way << "\n";
     o << "chinese_simplified = " << s.chinese_simplified << "\n";
     o << "rom_path = " << s.rom_path << "\n";

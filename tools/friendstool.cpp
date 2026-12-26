@@ -53,7 +53,7 @@ Json shown(const FriendsClient::View& v) {
     for (const auto& f : v.list.friends) {
         Json o = Json::object();
         o.set("id", f.id), o.set("name", f.name), o.set("nick", f.nick), o.set("pic", f.pic), o.set("tail", f.tail), o.set("online", f.online);
-        o.set("kind", f.kind), o.set("stage", f.stage), o.set("join", f.join), o.set("ago", f.online ? 0 : f.seen_known ? ago(f.seen) : -1);
+        o.set("kind", f.kind), o.set("stage", f.stage), o.set("join", f.join), o.set("watch", f.watch), o.set("taken", f.taken), o.set("seats", f.seats), o.set("started", f.started), o.set("lan", f.lan), o.set("ms", f.ms), o.set("invited", f.invited), o.set("ago", f.online ? 0 : f.seen_known ? ago(f.seen) : -1);
         friends.push(o);
     }
     j.set("friends", friends);
@@ -66,6 +66,13 @@ Json shown(const FriendsClient::View& v) {
         }
         j.set(name, a);
     }
+    Json in = Json::array();
+    for (const auto& i : v.list.invites) {
+        Json o = Json::object();
+        o.set("id", i.id), o.set("kind", i.kind), o.set("taken", i.taken), o.set("seats", i.seats), o.set("started", i.started);
+        in.push(o);
+    }
+    j.set("invites", in);
     return j;
 }
 
@@ -134,7 +141,16 @@ int main(int argc, char** argv) {
                 Json m = Json::object();
                 m.set(a, a == "name" ? Json(b) : a == "pic" ? Json(std::atoi(b.c_str())) : Json(b == "1"));
                 client.set(m);
-            } else if (what == "doing") client.doing(a == "-" ? "" : a, std::atoi(b.c_str()));
+            } else if (what == "doing") {
+                std::string taken, seats, started; // (doing KIND STAGE [ROOM TAKEN SEATS STARTED]; ROOM lan: a room on this network)
+                in >> taken >> seats >> started;
+                client.doing({.kind = a == "-" ? "" : a, .stage = std::atoi(b.c_str()), .room = c == "lan" ? "" : c, .taken = std::atoi(taken.c_str()), .seats = std::atoi(seats.c_str()), .started = started == "1", .lan = c == "lan"});
+            } else if (what == "join") client.join(a, false);
+            else if (what == "watch") client.join(a, true);
+            else if (what == "invite") client.invite(a);
+            else if (what == "uninvite") client.uninvite(a);
+            else if (what == "yes") client.answer_invite(a, true);
+            else if (what == "no") client.answer_invite(a, false);
             else if (what == "recovery") client.recovery();
             else if (what == "others") client.log_out_others();
             else if (what == "forget") client.forget_device();
@@ -147,13 +163,13 @@ int main(int argc, char** argv) {
         }
         while (const auto n = client.next_notice()) {
             Json o = Json::object();
-            o.set("kind", n->kind == FriendsList::Notice::Kind::request ? "request" : "new_friend"), o.set("id", n->id), o.set("name", n->name);
+            o.set("kind", n->kind == FriendsList::Notice::Kind::request ? "request" : n->kind == FriendsList::Notice::Kind::invite ? "invite" : "new_friend"), o.set("id", n->id), o.set("name", n->name);
             say("notice", o);
         }
         if (const uint64_t v = client.version(); v != seen) seen = v, say("view", shown(client.view()));
         while (const auto a = client.next_answer()) {
             Json o = Json::object();
-            o.set("to", a->to), o.set("why", a->why), o.set("wait", a->wait), o.set("code", a->code), o.set("name", a->name), o.set("pic", a->pic);
+            o.set("to", a->to), o.set("why", a->why), o.set("wait", a->wait), o.set("code", a->code), o.set("name", a->name), o.set("pic", a->pic), o.set("kind", a->kind), o.set("watch", a->watch);
             o.set("players", static_cast<int>(a->players.size()));
             say("answer", o);
         }

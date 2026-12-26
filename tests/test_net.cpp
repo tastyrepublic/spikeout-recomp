@@ -712,6 +712,23 @@ TEST_CASE("net session: a relay that comes to a player in the room is told to th
 // Two players whose routers let nothing in, each with a relay: the game through one relay both ways, half of it to a
 // player (what the relay bills). In 0.2.2 each took the other's relay for a straight way and sent there: all of it
 // billed, the link shown DIRECT, a really straight way never tried again. One opening later is still found.
+TEST_CASE("net session: a joiner's country said by the lobby after they came in: their flag everywhere all the same") {
+    Seen host_seen, first_seen, second_seen;
+    Session host(host_seen.callbacks(), 42), first(first_seen.callbacks(), 42), second(second_seen.callbacks(), 42);
+    CHECK(host.host("host", 3));
+    CHECK(first.listen());
+    CHECK(second.listen());
+    CHECK(first.join({host.session_id(), 42, "host", 3, 1, false, Address{}, host.candidates()}, "first"));
+    CHECK(within(5000, [&] { return host.seats()[1].name == "first"; }));
+    CHECK(second.join({host.session_id(), 42, "host", 3, 2, false, Address{}, host.candidates()}, "second"));
+    CHECK(within(5000, [&] { return host.seats()[2].name == "second" && first.seats()[2].name == "second"; }));
+    CHECK(host.seats()[2].country.empty());
+    host.expect(second.candidates(), "GB");
+    CHECK(host.seats()[2].country == "gb");
+    CHECK(host.seats()[1].country.empty()); // (only the one it was said of)
+    CHECK(within(3000, [&] { return first.seats()[2].country == "gb"; }));
+}
+
 TEST_CASE("net session: the other player's relay is no straight way; a straight one is still found later") {
     Seen host_seen, guest_seen;
     LocalRelay host_relay, guest_relay;

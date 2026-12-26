@@ -1,7 +1,7 @@
 // The friends' daily limit (src/friends.js, CAP), and what a start of the game costs: `npm test`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { lobby, sleep } from "./lib/friends-dev.js";
+import { lobby, sleep, deaf } from "./lib/friends-dev.js";
 
 const PEOPLE = 60, FRIENDS = 20, STARTS = 300;
 let big, small, player;
@@ -80,4 +80,19 @@ test("what was read is still counted after a sleep", async () => {
 	const now = await big.admin("");
 	assert.notEqual(now.woke, before.woke);
 	assert.ok(now.use.reads > before.use.reads - 1500, `${before.use.reads} before, ${now.use.reads} after`);
+});
+
+test("a connection cut and replaced by the same game's next stays over when this object wakes", async () => {
+	const a = await big.device(), b = await big.device(), run = "0123456789abcdef".repeat(2);
+	const ann = (await a.do({ t: "create", key: a.key, name: "ANN", pic: 1 })).me, bo = (await b.do({ t: "create", key: b.key, name: "BO", pic: 1 })).me;
+	await a.do({ t: "ask", code: bo.code }), await b.next("request"), await b.do({ t: "accept", id: ann.id }), await a.close();
+	const old = await deaf(8795, [{ t: "login", key: a.key, run }, { t: "doing", kind: "room", stage: 0, room: "AAAAAA", taken: 1, seats: 4, started: false }]);
+	await b.next("friend", (f) => f.join);
+	const now = await big.device(a.key);
+	await now.do({ t: "login", key: a.key, run });
+	const { woke } = await big.admin("");
+	for (let i = 0; (await big.admin("")).woke === woke; i++) assert.ok(i < 3), await sleep(15000); // (a sweep in between keeps it awake)
+	assert.equal((await b.do({ t: "join", id: ann.id })).why, "gone");
+	await now.close(), await b.next("friend", (f) => !f.online); // (nobody of theirs left)
+	old.gone(), await b.close();
 });

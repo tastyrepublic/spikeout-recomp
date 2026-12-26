@@ -1,4 +1,4 @@
-// The friends button (top right while the menu is open) and the panel it opens beside the menu: the friends list, the
+// The friends button (top right while the menu is open; as the player chooses, in the game too) and the panel it opens beside the menu: the friends list, the
 // player's own page, and the pages behind them (docs/friends-lobby.md, "The panel"). In the menu's RmlUi context, a
 // document of its own over the menu's; with a highlight of its own, so only one of the two shows one at a time.
 //
@@ -41,6 +41,16 @@ struct FriendsHost {
     std::function<void(int)> chose_chinese_way;                       // the last one used kept
     std::function<int()> chinese_simplified;                          // and which letters: 1 simplified, 0 traditional (-1: never chosen)
     std::function<void(bool)> chose_chinese_simplified;
+    // The room this window is in: none; one a friend can be asked into; one they can't (on this network only, full, watched).
+    enum class Room { none, open, closed };
+    std::function<Room()> room;
+    std::function<std::string()> room_code;                           // the internet room's, as the friends' connection was told it ("": not yet)
+    std::function<void(const std::string& code, const std::string& kind, bool watch)> enter; // into a friend's room
+    std::function<void(bool arcade)> open_room;                       // a private room of this player's own
+    std::function<std::string()> game_ends;                           // what joining does to the game played alone now ("": nothing)
+    std::function<int()> hotkey;                                      // the list's key, in the menu and the game (an SDL scancode; 0: none, F in the menu)
+    std::function<std::string()> game_key;                            // what opens it from the game, by name: that key, or a pad's button ("": none)
+    bool network_play = true;                                         // (else an Arcade link's rooms only)
     Faces faces{};                                                    // the players' pictures (none: a question mark for all)
 };
 
@@ -59,10 +69,16 @@ public:
     bool init(Rml::Context* context, SDL_Window* window, const std::set<std::string>& flags);
     void menu_opened();
     void menu_closed();
+    // The button shown with the menu closed too, fainter, lower down; and whether a point of the window (in its pixels) is on it.
+    void in_game(bool shown);
+    void alone(bool on) { alone_ = on; } // (opened over the game: the menu's page isn't shown, so it keeps the highlight)
+    bool button_at(float x, float y) const;
+    void point_at_button(bool on, bool touch);
 
     bool open() const { return open_; }
     bool focused() const { return open_ && focus_; } // (it has the highlight and the keys, not the menu)
     void unfocus();
+    void show_friends(); // (opened on the list: a room's Invite friends)
     void change_name(); // (opened on the account's name and picture: Network play's Player name)
     float room() const; // (how far from the window's right edge the button's left end is, in dp)
     bool wants_text() const;  // (SDL's text input: a name or, on a touch screen, a code being typed)
@@ -84,7 +100,7 @@ public:
 
 private:
     enum class Page { friend_, nick, report, request, account, code_have, code_new, code_in, add, friend_code, found, sent, others,
-                      remove, erase, blocked, rename, create, made, letters, unsaved, discord, linked, nobody, login };
+                      how, invite, remove, erase, blocked, rename, create, made, letters, unsaved, discord, linked, nobody, login };
     enum class Leave { stay, page, panel, menu }; // (what closes once a question about unsaved changes is answered)
     // A page over the tabs, and what is typed or chosen on it.
     struct At {
@@ -126,6 +142,7 @@ private:
     void toggle(const char* icon, const std::string& label, bool on, const char* field);
     void section(const std::string& text);
     void words(const std::string& text, bool bad = false);
+    std::string flag(const std::string& country) const; // (a small picture; "" none, or hidden)
     void who(const std::string& name, int pic, const std::vector<std::string>& lines, const std::string& country = {});
     void centre(const char* icon, const std::string& title, const std::string& text);
     void field(const std::string& title, const std::string& text, const std::string& hint);
@@ -163,6 +180,7 @@ private:
     void press_chosen();
     void hold(bool on);
     bool key(const SDL_KeyboardEvent& k);
+    SDL_Scancode list_key() const;
     bool button(int b);
     void type(const std::string& s);
     void rub_out();
@@ -188,6 +206,7 @@ private:
     SDL_Window* window_ = nullptr;
     const std::set<std::string>* flags_ = nullptr;
 
+    bool in_game_ = false, alone_ = false;
     bool menu_ = false, open_ = false, focus_ = false;
     int tab_ = 0;
     std::vector<At> pages_;
@@ -206,6 +225,19 @@ private:
     int letters_was_ = 0;    // (the letter page before: its tab's line slides from there)
     bool discord_on_ = false; // (a login with Discord on its way)
     std::string page_open_; // (Discord's page the browser was sent to)
+    // ---- rooms ----
+    FriendsHost::Room in_room() const { return host_.room ? host_.room() : FriendsHost::Room::closed; }
+    bool can_enter(const std::string& kind) const { return in_room() == FriendsHost::Room::none && host_.enter && (host_.network_play || kind == "direct"); }
+    enum class Do { nothing, invite, cancel, join, watch };
+    Do doable(const net::FriendsList::Friend& f) const;
+    void ask_in(const std::string& id);  // (a friend into this room, or one opened for it)
+    void take_invite(const std::string& id);
+    void open_for(const std::string& id, bool arcade);
+    FriendsHost::Room room_was_ = FriendsHost::Room::none;
+    std::string invite_next_; // (a friend to ask in once the room opened for it has its code)
+    Clock::time_point invite_next_until_{};
+    std::string invite_new_;  // (an invite come while the menu was closed: the menu opens on it)
+
     std::string busy_; // (an action asked for and not answered: the main button waits)
 
     net::FriendsClient::View view_;

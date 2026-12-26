@@ -67,38 +67,63 @@ void put(std::vector<FriendsList::Request>& list, FriendsList::Request r) { // (
     drop(list, r.id);
     if (list.size() < kMost) list.insert(list.begin(), std::move(r));
 }
+// A country as the flags are named (the lobby's two letters, Cloudflare's, are capitals).
+std::string country_of(const Json& j) {
+    std::string c = j.as_string();
+    for (char& l : c)
+        if (l >= 'A' && l <= 'Z') l = static_cast<char>(l - 'A' + 'a');
+    return c;
+}
 // Only what a message holds is changed.
 void take(FriendsList::Friend& f, const Json& j, Clock::time_point now) {
     if (has(j["name"])) f.name = j["name"].as_string();
     if (has(j["nick"])) f.nick = j["nick"].as_string();
     if (has(j["tail"])) f.tail = j["tail"].as_string();
-    if (has(j["country"])) f.country = j["country"].as_string();
+    if (has(j["country"])) f.country = country_of(j["country"]);
     if (has(j["pic"])) f.pic = whole(j["pic"], 0, 255);
     if (has(j["kind"])) f.kind = j["kind"].as_string();
     if (has(j["stage"])) f.stage = whole(j["stage"], 0, 15);
+    if (has(j["taken"])) f.taken = whole(j["taken"], 0, 4);
+    if (has(j["seats"])) f.seats = whole(j["seats"], 0, 4);
+    if (has(j["started"])) f.started = j["started"].as_bool();
+    if (has(j["lan"])) f.lan = j["lan"].as_bool();
     if (has(j["join"])) f.join = j["join"].as_bool();
+    if (has(j["watch"])) f.watch = j["watch"].as_bool();
+    if (has(j["ms"])) f.ms = static_cast<int>(std::clamp(j["ms"].as_number(-1), -1.0, 9999.0));
     if (has(j["online"])) f.online = j["online"].as_bool();
     if (has(j["ago"])) f.seen_known = j["ago"].as_number(-1) >= 0, f.seen = before(now, j["ago"]);
 }
 FriendsList::Me me_of(const Json& j) {
     FriendsList::Me me;
-    me.id = j["id"].as_string(), me.name = j["name"].as_string(), me.code = j["code"].as_string(), me.country = j["country"].as_string();
+    me.id = j["id"].as_string(), me.name = j["name"].as_string(), me.code = j["code"].as_string(), me.country = country_of(j["country"]);
     me.pic = whole(j["pic"], 0, 255), me.devices = whole(j["devices"], 0, 1000);
     me.show_country = j["show_country"].as_bool(), me.online = j["online"].as_bool(), me.join = j["join"].as_bool();
     me.recovery = j["recovery"].as_bool(), me.discord = j["discord"].as_bool(), me.renamed = j["renamed"].as_bool();
     return me;
 }
 
+Clock::time_point in_seconds(Clock::time_point now, const Json& left) { return now + std::chrono::seconds(whole(left, 0, 600)); }
+FriendsList::Invite invite_of(const Json& j, Clock::time_point now) {
+    return {j["id"].as_string(), j["kind"].as_string(), whole(j["taken"], 0, 4), whole(j["seats"], 0, 4), j["started"].as_bool(), in_seconds(now, j["left"])};
+}
+
 } // namespace
 
 // ---- What the lobby has said so far ----
+
+bool FriendsList::expire(Clock::time_point now, bool all) {
+    bool some = std::erase_if(invites, [&](const Invite& i) { return all || i.until <= now; }) > 0;
+    for (Friend& f : friends)
+        if (f.invited && (all || f.invited_until <= now)) f.invited = false, some = true;
+    return some;
+}
 
 bool FriendsList::apply(const Json& m, Clock::time_point now, std::vector<Notice>& notices) {
     const std::string& t = m["t"].as_string();
     const std::string& id = m["id"].as_string();
     if (t == "state") {
         me = me_of(m["me"]);
-        friends.clear(), requests.clear(), sent.clear();
+        friends.clear(), requests.clear(), sent.clear(), invites.clear();
         for (const Json& j : m["friends"].items()) {
             if (friends.size() >= kMost || j["id"].as_string().empty()) continue;
             Friend f;
@@ -110,6 +135,11 @@ bool FriendsList::apply(const Json& m, Clock::time_point now, std::vector<Notice
         for (const auto& [name, list] : {std::pair{"requests", &requests}, std::pair{"sent", &sent}})
             for (const Json& j : m[name].items())
                 if (list->size() < kMost && !j["id"].as_string().empty()) list->push_back(request_of(j, now));
+        for (const Json& j : m["invites"].items())
+            if (const auto f = by_id(friends, j["id"].as_string()); f != friends.end() && by_id(invites, f->id) == invites.end()) {
+                invites.push_back(invite_of(j, now));
+                notices.push_back({Notice::Kind::invite, f->id, f->shown()});
+            }
         return true;
     }
     if (t == "me") return me = me_of(m["me"]), true;
@@ -127,7 +157,21 @@ bool FriendsList::apply(const Json& m, Clock::time_point now, std::vector<Notice
         take(*it, m, now);
         return true;
     }
-    if (t == "unfriend") return drop(friends, id);
+    if (t == "unfriend") return drop(invites, id), drop(friends, id);
+    if (t == "invite") {
+        const auto f = by_id(friends, id);
+        if (f == friends.end()) return false;
+        drop(invites, id);
+        invites.insert(invites.begin(), invite_of(m, now));
+        notices.push_back({Notice::Kind::invite, id, f->shown()});
+        return true;
+    }
+    if (t == "noinvite") return drop(invites, id);
+    if (t == "invited" || t == "noinvited") {
+        const auto f = by_id(friends, id);
+        if (f == friends.end()) return false;
+        return f->invited = t == "invited", f->invited_until = in_seconds(now, m["left"]), true;
+    }
     if (t == "request") {
         if (by_id(requests, id) == requests.end()) notices.push_back({Notice::Kind::request, id, m["name"].as_string()});
         return put(requests, request_of(m, now)), true;
@@ -229,6 +273,9 @@ bool FriendsClient::write_saved(const std::vector<Kept>& all) {
 // ---- Asked by the game ----
 
 FriendsClient::FriendsClient(Options options) : options_(std::move(options)) {
+    uint8_t bytes[16];
+    if (random_bytes(bytes, sizeof bytes))
+        for (const uint8_t b : bytes) run_ += "0123456789abcdef"[b >> 4], run_ += "0123456789abcdef"[b & 15];
     key_ = read_key();
     read_saved();
     if (!key_.hex.empty()) view_.state = State::connecting;
@@ -404,16 +451,29 @@ void FriendsClient::report(const std::string& id, int why, bool block) {
     act("report", std::move(m));
 }
 
-void FriendsClient::doing(const std::string& kind, int stage) {
+void FriendsClient::join(const std::string& id, bool watch) {
+    Json m = Json::object();
+    m.set("id", id), m.set("watch", watch);
+    act("join", std::move(m));
+}
+
+void FriendsClient::answer_invite(const std::string& id, bool yes) {
+    Json m = Json::object();
+    m.set("id", id), m.set("yes", yes);
+    act("answer", std::move(m));
+}
+
+void FriendsClient::doing(const Doing& d) {
     std::lock_guard guard(lock_);
-    if (kind == kind_ && stage == stage_) return;
-    kind_ = kind, stage_ = stage;
+    if (d == doing_) return;
+    doing_ = d;
     if (view_.state == State::online && link_) send_doing();
 }
 
 void FriendsClient::send_doing() {
     Json m = Json::object();
-    m.set("t", "doing"), m.set("kind", kind_), m.set("stage", stage_);
+    m.set("t", "doing"), m.set("kind", doing_.kind), m.set("stage", doing_.stage);
+    m.set("room", doing_.room), m.set("taken", doing_.taken), m.set("seats", doing_.seats), m.set("started", doing_.started), m.set("lan", doing_.lan);
     link_->send(m);
 }
 
@@ -425,6 +485,7 @@ void FriendsClient::answer(Answer a) {
 }
 
 void FriendsClient::changed(State s) {
+    if (s != State::online) view_.list.expire(Clock::now(), true);
     view_.state = s;
     ++version_;
 }
@@ -470,7 +531,7 @@ void FriendsClient::run() {
 
 Json FriendsClient::entry_message() const {
     Json m = Json::object();
-    m.set("t", entry_->kind), m.set("key", key_.hex);
+    m.set("t", entry_->kind), m.set("key", key_.hex), m.set("run", run_);
     if (entry_->kind == "create") m.set("name", entry_->name), m.set("pic", entry_->pic), m.set("discord", entry_->with_discord);
     else m.set("code", entry_->code);
     return m;
@@ -495,7 +556,7 @@ bool FriendsClient::browser(const std::shared_ptr<LobbyClient>& link, Clock::tim
     m.set("t", "ticket"), m.set("ticket", ticket->second);
     if (alone) {
         if (!new_key("enter")) return discord_failed("file"), false;
-        m.set("key", key_.hex), entered_ = now;
+        m.set("key", key_.hex), m.set("run", run_), entered_ = now;
     } else asked_.push_back({"ticket", now});
     view_.discord = Discord::finding, view_.page.clear();
     ++version_;
@@ -518,7 +579,7 @@ Seconds FriendsClient::connection() {
         } else {
             if (view_.state == State::no_account) return Seconds(0); // (the login with Discord stopped before it began)
             changed(State::connecting);
-            first.set("key", key_.hex);
+            first.set("key", key_.hex), first.set("run", run_);
         }
         link_ = link;
         entered_ = Clock::now();
@@ -534,6 +595,7 @@ Seconds FriendsClient::connection() {
         const auto now = Clock::now();
         if (stop_ || link_ != link) break;
         if (view_.state == State::online && !online) online = now;
+        if (view_.list.expire(now)) ++version_;
         if (!browser(link, now)) break;
         const bool player = view_.discord == Discord::browser || view_.discord == Discord::nobody; // (the wait is for the player)
         if (!online && !player ? now - entered_ > Seconds(kFirst) : !link->heard_since(now - std::chrono::duration_cast<Clock::duration>(Seconds(kQuiet)))) break;
@@ -624,7 +686,7 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
             }
             discord_over();
             changed(State::online);
-            if (!kind_.empty()) send_doing();
+            if (!doing_.kind.empty()) send_doing();
             return true;
         }
         if (t != "error") return true;
@@ -648,7 +710,7 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
                 if (!new_key(entry_->kind)) return answer({.to = entry_->kind, .why = "file"}), entry_.reset(), false;
                 again = entry_message();
             }
-            again.set("key", key_.hex);
+            again.set("key", key_.hex), again.set("run", run_);
             return link_->send(again), true;
         }
         if (why != "fault" && why != "message") drop_key(false); // (nothing was made with it)
@@ -658,13 +720,14 @@ bool FriendsClient::message(const Json& m, const std::shared_ptr<LobbyClient>& l
         return nobodys;
     }
 
-    const bool own = t == "found" || t == "recovery" || t == "blocked";
-    if (own || t == "ok" || t == "error") {
+    const bool own = t == "found" || t == "recovery" || t == "blocked", room = t == "room";
+    if (own || room || t == "ok" || t == "error") {
         const std::string to = t == "found" ? "find" : own ? t : m["to"].as_string();
         const auto a = std::find_if(asked_.begin(), asked_.end(), [&](const Asked& x) { return to.empty() || x.to == to; });
         if (a == asked_.end()) return why != "login"; // ("doing", which nobody waits for)
         Answer done{.to = a->to, .why = t == "error" ? why : "", .wait = whole(m["wait"], 0, 1'000'000)};
         done.code = m["code"].as_string(), done.name = m["name"].as_string(), done.pic = whole(m["pic"], 0, 255);
+        if (room) done.kind = m["kind"].as_string(), done.watch = m["watch"].as_bool();
         for (const Json& p : m["players"].items())
             if (done.players.size() < kMost) done.players.push_back(request_of(p, now));
         asked_.erase(a);

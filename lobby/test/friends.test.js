@@ -5,7 +5,7 @@ import { lobby, newKey, sleep } from "./lib/friends-dev.js";
 
 const GONE = 4000, SWEEP = 500; // (90 s and 60 s live)
 let it;
-before(async () => (it = await lobby(8794, 9341, { FRIENDS_CREATES: "1000", FRIENDS_GONE: GONE, FRIENDS_SWEEP: SWEEP })));
+before(async () => (it = await lobby(8794, 9341, { FRIENDS_CREATES: "1000", FRIENDS_INVITE: 2400, FRIENDS_GONE: GONE, FRIENDS_SWEEP: SWEEP })));
 after(() => it.stop());
 
 // A player with a new account: its device, with `me` and `id`.
@@ -18,10 +18,10 @@ async function person(name, pic = 1) {
 	assert.equal(s.t, "state", JSON.stringify(s));
 	return Object.assign(d, { me: s.me, id: s.me.id, first: s });
 }
-async function again(key) { // (the same device, or a new connection of it)
+async function again(key, run) { // (the same device, or a new connection of it)
 	const d = await it.device(key);
 	pings.add(d);
-	const s = await d.do({ t: "login", key });
+	const s = await d.do({ t: "login", key, run });
 	return Object.assign(d, { state: s, me: s.me, id: s.me && s.me.id });
 }
 async function second(p) { // another device of p's account, by its recovery code
@@ -39,6 +39,7 @@ async function friends(a, b) {
 	await a.next("friend"), await b.next("friend"), await a.next("sent");
 	a.clear(), b.clear();
 }
+const room = (more) => ({ kind: "room", stage: 0, room: "K7P4QX", taken: 1, seats: 4, started: false, ...more });
 const why = async (d, m) => { const r = await d.do(m); return r.t === "error" ? r.why : r.t; };
 
 test("an account made with a name and a picture; the same device logs in again", async () => {
@@ -74,7 +75,7 @@ test("a friend code: who it is, the request, accepted: friends on both sides", a
 	assert.equal(await why(a, { t: "accept", id: b.id }), "who"); // (the asker can't accept for them)
 	assert.equal(await why(b, { t: "accept", id: a.id }), "ok");
 	const f = await a.next("friend");
-	assert.deepEqual([f.id, f.name, f.online, f.fresh, f.tail, f.kind, f.join], [b.id, "BO", true, true, b.me.code.slice(-4), "", true]);
+	assert.deepEqual([f.id, f.name, f.online, f.fresh, f.tail, f.kind, f.join], [b.id, "BO", true, true, b.me.code.slice(-4), "", false]); // (nothing to join yet)
 	assert.equal((await a.next("nosent")).id, b.id), assert.equal((await b.next("norequest")).id, a.id), assert.equal((await b.next("friend")).id, a.id);
 	assert.equal(await why(a, { t: "find", code: b.me.code }), "friend");
 	assert.ok(!("code" in f), "a friend's whole code isn't told");
@@ -211,6 +212,7 @@ test("the profile: name, picture and switches at once on every device and for fr
 	assert.deepEqual(((x) => [x.name, x.pic])((await a2.next("me")).me), ["アン", 9]);
 	assert.deepEqual(((x) => [x.name, x.pic, x.online])(await b.next("friend")), ["アン", 9, true]);
 	assert.equal(await why(a, { t: "set", name: "SEGA" }), "name"), assert.equal(await why(a, { t: "set", name: "!!!" }), "name");
+	await a.do({ t: "doing", ...room() }), assert.equal((await b.next("friend")).join, true);
 	await a.do({ t: "set", join: false }), assert.equal((await b.next("friend")).join, false);
 	await a.do({ t: "set", show_country: false });
 	assert.equal((await b.next("friend")).country, ""), assert.equal((await it.tables()).accounts.find((x) => x.id === a.id).country, ""); // (not even kept)
@@ -446,4 +448,171 @@ test("blocked: never seen while the block lasts, however often it is asked", asy
 	await it.admin("/age?days=10", "POST"), await unseen();
 	b.clear(), await b.do({ t: "unblock", id: a.id });
 	assert.equal((await b.next("request")).id, a.id);
+});
+
+test("a friend's room: joined or watched by its code, told only when asked for and allowed", async () => {
+	const a = await person("ANN"), b = await person("BO"), c = await person("CY");
+	await friends(a, b);
+	const can = async (more) => { await a.do({ t: "doing", ...room(more) }); const f = await b.next("friend"); return [f.taken, f.seats, f.started, f.join, f.watch]; };
+	assert.equal(await why(b, { t: "join", id: a.id }), "gone");
+	assert.deepEqual(await can(), [1, 4, false, true, false]);
+	assert.deepEqual(await b.do({ t: "join", id: a.id }), { t: "room", to: "join", id: a.id, code: "K7P4QX", kind: "room", watch: false });
+	assert.equal(await why(b, { t: "join", id: a.id, watch: true }), "gone");
+	assert.equal(await why(c, { t: "join", id: a.id }), "who"), assert.equal(await why(b, { t: "join" }), "who");
+	assert.deepEqual(await can({ started: true, stage: 2 }), [1, 4, true, true, true]);
+	assert.equal((await b.do({ t: "join", id: a.id, watch: true })).watch, true);
+	assert.deepEqual(await can({ started: true, taken: 4 }), [4, 4, true, false, true]), assert.equal(await why(b, { t: "join", id: a.id }), "gone");
+	assert.deepEqual(await can({ kind: "direct", seats: 2 }), [1, 2, false, true, false]), assert.equal((await b.do({ t: "join", id: a.id })).kind, "direct");
+	assert.deepEqual(await can({ kind: "direct", seats: 2, started: true }), [1, 2, true, false, false]); // (nobody comes into one going)
+	assert.deepEqual(await can({ room: "" }), [1, 4, false, false, false]); // (a room on one network only)
+	await a.do({ t: "doing", ...room({ room: "K7P4Q<" }) }), await b.none("friend"); // (no code: as none)
+	assert.deepEqual(await can({ taken: 2 }), [2, 4, false, true, false]);
+	await a.do({ t: "set", join: false });
+	assert.deepEqual(((f) => [f.join, f.watch])(await b.next("friend")), [false, false]), assert.equal(await why(b, { t: "join", id: a.id }), "gone");
+	await a.do({ t: "set", join: true }), await b.next("friend"), await a.do({ t: "set", online: false }), await b.next("friend");
+	assert.equal(await why(b, { t: "join", id: a.id }), "gone"); // (hidden)
+	assert.ok(!JSON.stringify([b.inbox, b.first]).includes("K7P4QX")), assert.ok(!JSON.stringify((await again(b.key)).state).includes("K7P4QX")); // (the code never told but as asked)
+	assert.ok(!JSON.stringify(await it.tables()).includes("K7P4QX"));
+});
+
+test("an invite: accepted gives the room, whatever the switch says; the other devices are told it is over", async () => {
+	const a = await person("ANN"), b = await person("BO"), c = await person("CY");
+	await friends(a, b);
+	const b2 = await second(b);
+	b.clear(), b2.clear();
+	assert.equal(await why(a, { t: "invite", id: b.id }), "room"), assert.equal(await why(a, { t: "invite", id: c.id }), "who");
+	await a.do({ t: "set", join: false }), await a.do({ t: "doing", ...room({ taken: 2 }) });
+	assert.equal(await why(a, { t: "invite", id: b.id }), "ok");
+	const i = await b.next("invite");
+	assert.deepEqual([i.id, i.kind, i.taken, i.seats, i.started], [a.id, "room", 2, 4, false]), assert.ok(i.left >= 1 && !JSON.stringify(i).includes("K7P4QX"));
+	await b2.next("invite"), assert.equal((await a.next("invited")).id, b.id), assert.equal(await why(a, { t: "invite", id: b.id }), "invited");
+	const b3 = await again(b2.key);
+	assert.deepEqual(b3.state.invites.map((x) => [x.id, x.taken]), [[a.id, 2]]); // (a device started meanwhile)
+	assert.deepEqual(await b.do({ t: "answer", id: a.id, yes: true }), { t: "room", to: "answer", id: a.id, code: "K7P4QX", kind: "room", watch: false });
+	await b2.next("noinvite"), assert.equal((await a.next("noinvited")).id, b.id);
+	assert.equal(await why(b, { t: "answer", id: a.id, yes: true }), "ended");
+	await b.do({ t: "doing", ...room({ taken: 3 }) }), assert.equal(await why(a, { t: "invite", id: b.id }), "in"); // (in it already)
+});
+
+test("an invite declined looks to its sender as one not answered; it ends by itself", async () => {
+	const a = await person("ANN"), b = await person("BO"), c = await person("CY");
+	await friends(a, b), await friends(a, c);
+	await a.do({ t: "doing", ...room() });
+	await a.do({ t: "invite", id: b.id }), await a.do({ t: "invite", id: c.id });
+	const told = [await a.next("invited"), await a.next("invited")].map(({ t, left }) => [t, left]);
+	assert.deepEqual(told[0], told[1]);
+	await b.next("invite"), assert.equal(await why(b, { t: "answer", id: a.id, yes: false }), "ok"), await b.next("noinvite");
+	await a.none("noinvited");
+	for (const p of [b, c]) assert.equal(await why(a, { t: "invite", id: p.id }), "invited");
+	assert.deepEqual((await again(b.key)).state.invites, []); // (declined: not shown again)
+	await sleep(2600);
+	await c.next("invite"), assert.equal(await why(c, { t: "answer", id: a.id, yes: true }), "ended");
+	assert.equal(await why(a, { t: "invite", id: b.id }), "ok"), await b.next("invite");
+});
+
+test("an invite ends with its room, its connection, the friendship, or taken back", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	const invite = async () => (await a.do({ t: "doing", ...room() }), assert.equal(await why(a, { t: "invite", id: b.id }), "ok"), await b.next("invite"));
+	const over = async () => (assert.equal((await b.next("noinvite")).id, a.id), assert.equal((await a.next("noinvited")).id, b.id), assert.equal(await why(b, { t: "answer", id: a.id, yes: true }), "ended"));
+	await invite(), await a.do({ t: "uninvite", id: b.id }), await over();
+	await invite(), await a.do({ t: "doing", ...room({ taken: 2 }) }), await b.none("noinvite"); // (the same room, one more in it)
+	await a.do({ t: "doing", kind: "" }), await over();
+	await invite(), await b.do({ t: "remove", id: a.id }), await b.next("noinvite"), await a.next("noinvited");
+	assert.equal(await why(b, { t: "answer", id: a.id, yes: true }), "ended");
+	b.clear(), await friends(a, b), await invite(), await a.close(), assert.equal((await b.next("noinvite")).id, a.id);
+});
+
+test("an invite goes to the device being played on; none to one who is away, hidden, or for a full room", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	const b2 = await second(b);
+	await b2.do({ t: "doing", kind: "alone", stage: 2 }), await a.do({ t: "doing", ...room() });
+	b.clear(), assert.equal(await why(a, { t: "invite", id: b.id }), "ok");
+	await b2.next("invite"), await b.none("invite"), await a.do({ t: "uninvite", id: b.id });
+	await a.do({ t: "doing", ...room({ taken: 4 }) }), assert.equal(await why(a, { t: "invite", id: b.id }), "seats");
+	await a.do({ t: "doing", ...room({ kind: "direct", started: true }) }), assert.equal(await why(a, { t: "invite", id: b.id }), "started");
+	await a.do({ t: "doing", ...room() });
+	await b.do({ t: "set", online: false }), assert.equal(await why(a, { t: "invite", id: b.id }), "away");
+	await b.do({ t: "set", online: true }), await b.close(), await b2.close();
+	await a.next("friend", (f) => !f.online && f.ago >= 0 && !f.kind), assert.equal(await why(a, { t: "invite", id: b.id }), "away");
+});
+
+test("the same friend invited again and again: a wait", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b), await a.do({ t: "doing", ...room() });
+	for (let i = 0; i < 6; i++) assert.equal(await why(a, { t: "invite", id: b.id }), "ok"), await a.do({ t: "uninvite", id: b.id });
+	assert.equal(await why(a, { t: "invite", id: b.id }), "wait");
+});
+
+test("a game back after a cut the lobby wasn't told of: its old connection goes, with its room and its invites", async () => {
+	const p = await person("ANN"), b = await person("BO");
+	await friends(p, b), await p.close();
+	const run = newKey().slice(0, 32), old = await again(p.key, run);
+	await b.next("friend", (f) => f.online);
+	old.send({ t: "doing", ...room({ room: "AAAAAA" }) }), await b.next("friend", (f) => f.join);
+	assert.equal(await why(old, { t: "invite", id: b.id }), "ok"), await b.next("invite"), b.clear();
+	const now = await again(p.key, run);
+	await b.next("noinvite", (m) => m.id === p.id), await old.over();
+	await b.next("friend", (f) => f.online && !f.join && f.kind === "");
+	assert.equal(await why(b, { t: "join", id: p.id }), "gone");
+	now.send({ t: "doing", ...room({ room: "BBBBBB" }) }), await b.next("friend", (f) => f.join);
+	assert.equal(await why(now, { t: "invite", id: b.id }), "ok"), await b.next("invite"), b.clear();
+	await sleep(SWEEP * 2), await b.none("noinvite");
+	assert.equal((await b.do({ t: "answer", id: p.id, yes: true })).code, "BBBBBB"), await now.next("noinvited");
+	// (another window with the same key is no old connection: both stay)
+	const other = await again(p.key, newKey().slice(0, 32));
+	await sleep(200), assert.ok(!now.closed() && !other.closed());
+	// (the one who is invited, back at the title: the invite goes to the connection that lives)
+	const c = await person("CY"), run2 = newKey().slice(0, 32);
+	await friends(now, c), await c.close();
+	const c1 = await again(c.key, run2);
+	c1.send({ t: "doing", kind: "alone", stage: 2 }), await now.next("friend", (f) => f.id === c.id && f.kind === "alone");
+	const c2 = await again(c.key, run2);
+	assert.equal(await why(now, { t: "invite", id: c.id }), "ok"), await c2.next("invite");
+	for (const d of [now, other, b, c2]) await d.close();
+});
+
+test("invited, and come in another way: the invite is over on both sides, the others' stay", async () => {
+	const a = await person("ANN"), b = await person("BO"), c = await person("CY");
+	await friends(a, b), await friends(a, c), await friends(c, b);
+	a.send({ t: "doing", ...room({ room: "CCCCCC" }) }), await b.next("friend", (f) => f.join), await c.next("friend", (f) => f.id === a.id && f.join);
+	c.send({ t: "doing", ...room({ room: "DDDDDD" }) }), await b.next("friend", (f) => f.id === c.id && f.join);
+	await a.do({ t: "invite", id: b.id }), await c.do({ t: "invite", id: b.id }), await b.next("invite"), await b.next("invite"), b.clear();
+	b.send({ t: "doing", ...room({ room: "CCCCCC", taken: 2 }) });
+	assert.equal((await b.next("noinvite")).id, a.id), assert.equal((await a.next("noinvited")).id, b.id);
+	await b.none("noinvite"), await c.none("noinvited");
+	for (const d of [a, b, c]) await d.close();
+});
+
+test("two devices of one player invite the same friend: one's room left, the other's invite stays, and is the one answered", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	const a2 = await second(a);
+	a.send({ t: "doing", ...room({ room: "EEEEEE" }) }), a2.send({ t: "doing", ...room({ room: "FFFFFF" }) }), await sleep(200);
+	await a.do({ t: "invite", id: b.id }), await sleep(20), await a2.do({ t: "invite", id: b.id }), await b.next("invite"), await b.next("invite"), b.clear();
+	a.send({ t: "doing", kind: "", stage: 0 }), await a.next("noinvited"), await b.none("noinvite");
+	assert.equal((await b.do({ t: "answer", id: a.id, yes: true })).code, "FFFFFF");
+	for (const d of [a, a2, b]) await d.close();
+});
+
+test("a room on one network only: friends are told so, with no way in", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	a.send({ t: "doing", ...room({ room: "", lan: true, taken: 2 }) });
+	const f = await b.next("friend", (m) => m.kind === "room");
+	assert.deepEqual([f.lan, f.taken, f.seats, f.join, f.watch], [true, 2, 4, false, false]);
+	a.send({ t: "doing", ...room({ room: "", lan: true, taken: 2 }) }), await b.none("friend"); // (nothing new)
+	await a.close(), await b.close();
+});
+
+test("an invite sent from two of a player's devices, declined once, is declined from both", async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	const second = await again(a.key);
+	await a.do({ t: "doing", ...room() }), assert.equal(await why(a, { t: "invite", id: b.id }), "ok");
+	await second.do({ t: "doing", ...room({ room: "BBBBBB" }) }), assert.equal(await why(second, { t: "invite", id: b.id }), "ok");
+	assert.equal((await again(b.key)).state.invites.length, 1); // (waiting: shown to their next device)
+	assert.equal(await why(b, { t: "answer", id: a.id, yes: false }), "ok");
+	assert.deepEqual((await again(b.key)).state.invites, []);
 });

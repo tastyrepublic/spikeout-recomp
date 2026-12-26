@@ -40,6 +40,7 @@ TEST_CASE("friends: the state told at the start") {
     CHECK(fed(kState));
     const FriendsList& l = fed.list;
     CHECK_EQ(l.me.name, std::string("ANN"));
+    CHECK(l.me.country == "gb" && l.friends[0].country == "jp"); // (as the flags are named)
     CHECK_EQ(l.me.devices, 2);
     CHECK(l.me.online && !l.me.join && l.me.recovery);
     CHECK_EQ(l.friends.size(), std::size_t{3});
@@ -139,4 +140,31 @@ TEST_CASE("friends: without an account nothing is done; a damaged key file is se
     }
     CHECK(!std::filesystem::exists(file) && std::filesystem::exists(folder / "account.dat.old"));
     std::filesystem::remove_all(folder);
+}
+
+TEST_CASE("friends: rooms and invites, until their time is up") {
+    Fed fed;
+    fed(kState), fed.notices.clear();
+    CHECK(fed(R"({"t":"friend","id":"B","kind":"room","taken":2,"seats":4,"started":true,"lan":true,"join":true,"watch":true,"ms":25})"));
+    const FriendsList::Friend& bo = fed.list.friends[0];
+    CHECK(bo.taken == 2 && bo.seats == 4 && bo.started && bo.lan && bo.join && bo.watch && bo.ms == 25);
+    CHECK(!fed(R"({"t":"invite","id":"X","kind":"room","taken":1,"seats":4,"left":120})")); // (no friend of ours)
+    CHECK(fed(R"({"t":"invite","id":"C","kind":"direct","taken":1,"seats":2,"started":false,"left":120})"));
+    CHECK(fed(R"({"t":"invite","id":"C","kind":"room","taken":1,"seats":4,"started":false,"left":60})")); // (in place of the one before)
+    CHECK_EQ(fed.list.invites.size(), std::size_t{1});
+    CHECK(fed.list.invites[0].kind == "room" && fed.list.invites[0].seats == 4);
+    CHECK_EQ(fed.notices.size(), std::size_t{2});
+    CHECK(fed.notices[0].kind == FriendsList::Notice::Kind::invite && fed.notices[0].name == "MATE"); // (by the nickname)
+    CHECK(fed(R"({"t":"invited","id":"B","left":120})") && bo.invited);
+    CHECK(fed.list.expire(fed.now + 61s) && fed.list.invites.empty() && bo.invited);
+    CHECK(!fed.list.expire(fed.now + 100s));
+    CHECK(fed.list.expire(fed.now + 121s) && !bo.invited);
+    fed(R"({"t":"invited","id":"B","left":120})"), fed(R"({"t":"invite","id":"C","kind":"room","left":60})");
+    CHECK(fed(R"({"t":"noinvited","id":"B"})") && !bo.invited);
+    CHECK(fed(R"({"t":"noinvite","id":"C"})") && fed.list.invites.empty());
+    CHECK(!fed(R"({"t":"noinvite","id":"C"})"));
+    fed(R"({"t":"invited","id":"B","left":120})"), fed(R"({"t":"invite","id":"C","kind":"room","left":60})");
+    CHECK(fed.list.expire(fed.now, true) && fed.list.invites.empty() && !bo.invited); // (no connection: all of them)
+    fed(R"({"t":"invite","id":"C","kind":"room","left":60})");
+    CHECK(fed(R"({"t":"unfriend","id":"C"})") && fed.list.invites.empty());
 }

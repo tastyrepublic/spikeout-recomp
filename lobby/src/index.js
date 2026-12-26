@@ -7,10 +7,10 @@
 //
 //   (hello's kind: "direct" for direct connect's rooms (docs/direct-connect.md): listed, counted and joined apart from
 //    network play's games; none: network play's)
-//   hello  {build, name, version[, kind][, names: true]} -> welcome {address, country, turn[, relay_back][, name_ok: false]} (names: this game can
+//   hello  {build, name, version[, kind][, names: true][, hide_country: true]} -> welcome {address, country, turn[, relay_back][, name_ok: false]} (names: this game can
 //                                           tell its player that a name was refused, so its names are filtered (src/names.js); name_ok:
 //                                           refused, the others see PLAYER; games without it keep their names as they are; country: Cloudflare's two letters for the
-//                                           player, "" if none: a host shows its own with its seat)
+//                                           player, "" if none, or hidden (hide_country: nobody told, itself neither): a host shows its own with its seat)
 //   list   {from}                        -> games {games: [{code, name, seats, taken, watchers, started, session, country,
 //                                                  ms}], from, total} (LIST_PAGE from `from`: waiting first, then in
 //                                                  progress with a cabinet free, then full ones (to watch))
@@ -42,6 +42,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { discordBack } from "./discord.js";
+import { estimate } from "./distance.js";
 import { friendsAdmin, friendsIn } from "./friends.js";
 import { fine } from "./names.js";
 
@@ -260,17 +261,6 @@ function text(v, max) {
 	return typeof v === "string" ? v.slice(0, max) : "";
 }
 
-// A listed game's speed for the player asking, estimated (no traffic to the host): the round trip, ms, from
-// how far apart Cloudflare puts them, light in fibre (200 km a ms) over a route half as long again, and 5 ms
-// for the routers at each end. -1 when either place is unknown. (The real one shows once in the game.)
-function estimate(a, b) {
-	if (![a.lat, a.lon, b.lat, b.lon].every(Number.isFinite)) return -1;
-	const rad = Math.PI / 180;
-	const h = Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
-		Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;
-	const km = 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
-	return Math.round(5 + (2 * km * 1.5) / 200);
-}
 
 function candidates(list, seen) {
 	const out = [];
@@ -476,6 +466,7 @@ export class Lobby extends DurableObject {
 				a.names = m.names === true; // (older games couldn't say why a name changed: not filtered)
 				const named = !a.names || fine(a.name);
 				if (!named) a.name = "PLAYER";
+				if (m.hide_country === true) a.country = ""; // (Show my country is off: no flag in rooms and lists either)
 				a.version = text(m.version, 32); // ("" from builds before 2026-11-05)
 				a.kind = m.kind === "direct" ? "direct" : ""; // (direct connect's rooms, docs/direct-connect.md: a list of their own)
 				ws.serializeAttachment(a);

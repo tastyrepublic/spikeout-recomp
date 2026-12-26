@@ -134,6 +134,7 @@
 #include "gpu/present.hpp"
 #include "gpu/real3d_gpu.hpp"
 #include "ui/menu.hpp"
+#include "ui/signal_bars.hpp"
 #endif
 
 #include <SDL3/SDL.h>
@@ -3139,6 +3140,7 @@ int main(int argc, char** argv) {
     // The settings, and the command line over them.
     const std::string settings_path = tools::data_folder() + "settings.ini";
     tools::Settings settings = tools::load_settings(settings_path);
+    net::LobbyClient::hide_country(settings.hide_country);
     // Whether a newer version is out (GitHub's release list, on its own thread; the menu says so). Not for builds that
     // aren't releases ("-dev"); SPIKEOUT_UPDATE_AS=VERSION: as if this were that version (tests).
     std::string version = net::kVersion;
@@ -3152,7 +3154,16 @@ int main(int argc, char** argv) {
     std::unique_ptr<net::FriendsClient> friends;
     auto friends_state = net::FriendsClient::State::no_account;
     uint64_t friends_version = 0;
-    std::pair<std::string, int> friends_doing;
+    net::FriendsClient::Doing friends_doing;
+    std::chrono::steady_clock::time_point friends_doing_at{};
+    // (a friend's room joined, watched or one opened for them; the room we are in as the friends panel sees it: set with the menu's pages)
+    std::function<void(const std::string&, const std::string&, bool)> friends_enter;
+    std::function<void(bool)> friends_open_room;
+    std::function<std::string()> friends_game_ends;
+    std::function<std::string()> friends_key; // (its hotkey's name)
+    enum FriendsRoom { kNoRoom, kOpenRoom, kClosedRoom }; // (as ui::FriendsHost::Room)
+    FriendsRoom friends_room = kNoRoom;
+    bool friends_row_kept = false; // ("Invite friends" shown in this room's page)
     // Installing it from the menu (src/net/install.hpp; docs/updating.md): downloaded and checked on a thread, then
     // the game closed and started again as it (or, Game > Go back, as the version before). SPIKEOUT_UPDATE_INSTALL=0:
     // never offered (tests).
@@ -3489,6 +3500,13 @@ int main(int argc, char** argv) {
                                     .chose_chinese_way = [&](int way) { settings.chinese_way = way, settings_changed = true; },
                                     .chinese_simplified = [&] { return settings.chinese_simplified; },
                                     .chose_chinese_simplified = [&](bool s) { settings.chinese_simplified = s ? 1 : 0, settings_changed = true; },
+                                    .room = [&] { return static_cast<ui::FriendsHost::Room>(friends_room); },
+                                    .room_code = [&] { return friends_doing.room; },
+                                    .enter = [&](const std::string& code, const std::string& kind, bool watch) { friends_enter(code, kind, watch); },
+                                    .open_room = [&](bool arcade) { friends_open_room(arcade); },
+                                    .game_ends = [&] { return friends_game_ends(); },
+                                    .hotkey = [&] { return settings.hotkey_keys[static_cast<std::size_t>(tools::Hotkey::Friends)]; },
+                                    .game_key = [&] { return friends_key ? friends_key() : std::string(); },
                                     .faces = ui::make_faces(roms)});
 #endif
     if (!last_crash.empty()) shared.say("THE LAST RUN CRASHED: ESC > GAME > REPORT A PROBLEM", 12);
@@ -4058,6 +4076,7 @@ int main(int argc, char** argv) {
     int direct_where = 0; // (hosting: 0 this network, 1 the internet listed, 2 the internet by its code only)
     std::unique_ptr<net::LobbyClient> direct_browser;
     std::vector<net::Json> direct_listed;
+    std::string direct_code;        // (the room joined by its code)
     std::string direct_closed_code; // (our last room's, closed: a list asked for before it closed still has it)
     bool direct_list_asked = false;
     std::chrono::steady_clock::time_point direct_list_at{};
@@ -4719,6 +4738,17 @@ int main(int argc, char** argv) {
                                changed();
                            }});
         p.items.back().toggle = true; // (a switch)
+        if (friends) {
+            p.items.push_back({"Friends button in game",
+                               "The friends button stays in the top right corner while you play: click or tap it for your "
+                               "friends list. Its hotkey (Controls) opens the list with this off too.",
+                               [&] { return on_off(settings.show_friends); },
+                               [&](int) {
+                                   settings.show_friends = !settings.show_friends;
+                                   changed();
+                               }});
+            p.items.back().toggle = true; // (a switch)
+        }
         p.items.push_back({"Network status",
                            "In a network game, each seat under the frame rate: the players, their connection (bars "
                            "and round trip), and who joined, left or dropped.",
@@ -5148,7 +5178,8 @@ int main(int argc, char** argv) {
             "Opens your saves, newest first: Enter loads one.",
             "A picture of the game as the window draws it, into the screenshots folder.",
             "Team voice in a network or arcade link game: held to talk (or pressed to turn the microphone on and off: "
-            "Sound > Voice mode)."};
+            "Sound > Voice mode).",
+            "Opens your friends list over the game, and closes it."};
         for (std::size_t h = 0; h < tools::kHotkeys; ++h) {
             const std::string name = tools::kHotkeyNames[h];
             p.items.push_back(
@@ -5974,6 +6005,12 @@ int main(int argc, char** argv) {
     const char* const kUnannounced = "Others can't see this room: check your network";
 #endif
     std::function<ui::MenuPage()> lobby_page; // (made again from its own rows: a player removed)
+    // ("Invite friends" stays in a room's page while there is no connection, the list saying so: a row gone would put the
+    // highlight on the next, Leave room. Nor does it go while in the room if the account is logged out, here or from elsewhere)
+    auto friends_row = [&] {
+        if (friends && friends->view().state != net::FriendsClient::State::no_account) friends_row_kept = true;
+        return friends_row_kept;
+    };
     lobby_page = [&]() -> ui::MenuPage {
         ui::MenuPage p{"Network game", "", {}};
         p.items.push_back({"Status", "", [&] {
@@ -6059,6 +6096,8 @@ int main(int argc, char** argv) {
         // What leaving does here: a room not started (the host's closes it), or
         // a game (the others go on, this player's character standing idle).
         const bool host = netgame && netgame->host;
+        if (friends_row() && netgame && netgame->internet)
+            p.items.push_back({"Invite friends", "Ask friends who are online into this room.", {}, {}, [&] { menu.invite_friends(); }});
         p.items.push_back({started ? "Leave game" : host ? "Close room" : "Leave room",
                            started ? "Leave the game: the others go on, your character standing idle; your own cabinet "
                                      "comes back here."
@@ -6074,6 +6113,13 @@ int main(int argc, char** argv) {
     // Back from it never comes to Network play's Host / Join (which would
     // start another room, closing this one).
     // The main menu made again (it shows "Your room" in a room only).
+    // How others come into a private room, for the pages that offer one.
+    auto private_way = [&]() -> std::string {
+        if (!friends) return "only by its code.";
+        const auto seen = friends->view();
+        if (seen.state != net::FriendsClient::State::online) return "only by its code.";
+        return seen.list.me.join ? "by its code, and your friends can join." : "by its code or your invite.";
+    };
     auto to_room = [&] {
         menu.open(make_root());
         menu.push(lobby_page());
@@ -6250,8 +6296,8 @@ int main(int argc, char** argv) {
                            [&](int d) { net_seats = std::clamp(net_seats + d, 2, static_cast<int>(net::kMaxSeats)); }});
         if (net::LobbyClient::available())
             p.items.push_back({"Where",
-                               "This network: computers on your network find it (no internet needed). Internet (listed): in "
-                               "the lobby's list for anyone. Internet (private): only by its code.",
+                               std::string("This network: computers on your network find it (no internet needed). Internet (listed): in "
+                               "the lobby's list for anyone. Internet (private): ") + private_way(),
                                [&] {
                                    return std::string(net_where == 0 ? "This network" : net_where == 1 ? "Internet (listed)"
                                                                                                        : "Internet (private)");
@@ -6333,7 +6379,7 @@ int main(int argc, char** argv) {
             std::lock_guard guard(direct_failed_lock);
             direct_failed.clear();
         }
-        direct_busy = true;
+        direct_busy = true, direct_code = code;
         const std::string name = player_name(settings);
         const auto seats = static_cast<uint8_t>(direct_seats);
         const bool listed = direct_where == 1;
@@ -6533,6 +6579,8 @@ int main(int argc, char** argv) {
                 waiting.button = true, waiting.dim = true, waiting.info = true;
                 p.items.push_back(std::move(waiting));
             }
+            if (friends_row() && direct_lobby)
+                p.items.push_back({"Invite friends", "Ask friends who are online into this room.", {}, {}, [&] { menu.invite_friends(); }});
             p.items.push_back({host ? "Close room" : "Leave room", host ? "Close the room." : "Leave the room.", {}, {}, [&] {
                                    direct_end("");
                                    menu.open(make_root());
@@ -6549,8 +6597,8 @@ int main(int argc, char** argv) {
                            [&](int d) { direct_seats = std::clamp(direct_seats + d, 2, static_cast<int>(net::kDirectSeats)); }});
         if (net::LobbyClient::available())
             p.items.push_back({"Where",
-                               "This network: computers on your network find it (no internet needed). Internet (listed): in "
-                               "the lobby's Arcade link list. Internet (private): only by its code.",
+                               std::string("This network: computers on your network find it (no internet needed). Internet (listed): in "
+                               "the lobby's Arcade link list. Internet (private): ") + private_way(),
                                [&] {
                                    return std::string(direct_where == 0 ? "This network" : direct_where == 1 ? "Internet (listed)"
                                                                                                              : "Internet (private)");
@@ -6644,6 +6692,36 @@ int main(int argc, char** argv) {
         }
         p.items.push_back(back_item());
         return p;
+    };
+    // From the friends panel. (One that failed is still on its page, saying why: let go first.)
+    friends_enter = [&](const std::string& code, const std::string& kind, bool watch) {
+        if (netgame && netgame->failed && !netgame->running) net_leave();
+        if (netgame || direct_room) return shared.say("LEAVE YOUR ROOM FIRST", 4);
+        std::printf("friends: into a friend's %s\n", kind == "direct" ? "arcade link room" : watch ? "game, watching" : "room");
+        if (kind == "direct") return direct_internet(code);
+        net_by_code(code, watch), to_room();
+    };
+    friends_open_room = [&](bool arcade) {
+        if (netgame && netgame->failed && !netgame->running) net_leave();
+        if (netgame || direct_room) return;
+        friends_room = kOpenRoom;
+        if (arcade) { // (every seat of its must be taken to start: the two of them)
+            const int seats = std::exchange(direct_seats, 2), where = std::exchange(direct_where, 2);
+            direct_internet("");
+            direct_seats = seats, direct_where = where;
+            return;
+        }
+        const int seats = std::exchange(net_seats, static_cast<int>(net::kMaxSeats));
+        net_listed = false;
+        net_host(true);
+        net_seats = seats;
+        to_room();
+    };
+    friends_key = [&] { return hotkey_name(tools::Hotkey::Friends); };
+    friends_game_ends = [&]() -> std::string {
+        if (netgame || direct_room || !shared.room_stage.load()) return "";
+        const std::string key = hotkey_name(tools::Hotkey::Save);
+        return "This ends your game." + (key.empty() ? std::string(" Save it first to keep it.") : " Save it first (" + key + ").");
     };
     auto network_page = [&] {
         ui::MenuPage p{"Network play",
@@ -6762,6 +6840,9 @@ int main(int argc, char** argv) {
     bool menu_was_open = false;
     auto open_menu = [&] {
         if (menu_ready && !menu.is_open()) menu.open(root_page());
+    };
+    auto open_friends = [&] {
+        if (menu_ready && friends && !menu.is_open()) menu.open_friends(root_page());
     };
 #endif
 
@@ -7170,7 +7251,14 @@ int main(int argc, char** argv) {
                 else if (by && !down && by == hold_source) hold_source = 0;
                 if (menu.is_open()) hold_source = 0;
             }
+            // (a pad's: the key is the list's own, which knows when it is typed)
+            if (menu_ready && menu.is_open() && friends && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && hotkey(e, tools::Hotkey::Friends) && menu.close_friends()) continue;
             if (menu_ready && menu.handle_event(e)) continue;
+            if (menu_ready) {
+                const auto b = menu.friends_button(e);
+                if (b == ui::Menu::FriendsButton::pressed || (hotkey(e, tools::Hotkey::Friends) && !lost_stood)) open_friends();
+                if (b != ui::Menu::FriendsButton::none || (hotkey(e, tools::Hotkey::Friends) && !lost_stood)) continue;
+            }
             if (menu_ready && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 SDL_Gamepad* pad = SDL_GetGamepadFromID(e.gbutton.which);
                 const bool both = pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK) &&
@@ -7377,6 +7465,7 @@ int main(int argc, char** argv) {
             }
 #endif
         }
+        if (menu_ready) menu.set_friends_in_game(settings.show_friends);
         const bool menu_open = menu_ready && menu.is_open();
         if (menu_open != menu_was_open) {
             {
@@ -8085,13 +8174,49 @@ int main(int argc, char** argv) {
         if (friends) { // (asked only for what changed: the connection's thread is never waited for)
             // (what the friends see: nothing at the title or in the demo, nor while watching a room)
             const int stage = shared.room_stage.load();
-            std::pair<std::string, int> doing{direct_running ? "direct" : netgame && netgame->running ? shared.spectating ? "" : "room" : stage ? "alone" : "", stage};
-            if (doing.first.empty()) doing.second = 0;
-            if (doing != friends_doing) friends_doing = doing, friends->doing(doing.first, doing.second);
+            // (and the room it is in, waiting or going, with its code where friends could come in by it)
+            if (now - friends_doing_at >= std::chrono::milliseconds(250)) {
+                friends_doing_at = now;
+                net::FriendsClient::Doing doing{.kind = stage ? "alone" : "", .stage = stage};
+                FriendsRoom room = kNoRoom;
+                if (direct_room) {
+                    const net::DirectRoom::View v = direct_room->view();
+                    room = kClosedRoom;
+                    if (v.my_seat < v.seats && v.ended.empty()) {
+                        doing.kind = "direct", doing.seats = v.seats, doing.started = direct_running, doing.lan = !direct_lobby;
+                        for (uint8_t s = 0; s < v.seats; ++s) doing.taken += v.seat[s].present;
+                        if (direct_lobby && !direct_busy) doing.room = direct_lobby->code.empty() ? direct_code : direct_lobby->code;
+                    } else if (direct_busy && direct_code.empty()) room = kOpenRoom; // (being opened)
+                    if (direct_lobby && doing.seats && !doing.started && doing.taken < doing.seats) room = kOpenRoom;
+                } else if (netgame && !(netgame->failed && !netgame->running)) {
+                    room = kClosedRoom;
+                    const auto players = netgame->session().players();
+                    int taken = 0;
+                    for (const std::string& name : players) taken += name.empty() ? 0 : 1;
+                    if (netgame->spectator) doing.kind = "";
+                    else if (taken > 0 && players.size() >= 2) {
+                        doing.kind = "room", doing.seats = static_cast<int>(players.size()), doing.taken = taken, doing.started = netgame->running, doing.lan = !netgame->internet;
+                        if (netgame->internet) {
+                            std::lock_guard guard(netgame->lock);
+                            doing.room = netgame->code;
+                        }
+                    }
+                    if (netgame->internet && !netgame->spectator && (doing.taken < doing.seats || (netgame->host && !doing.seats))) room = kOpenRoom;
+                }
+                if (doing.kind.empty()) doing.stage = 0;
+                friends_room = room;
+                if (room == kNoRoom) friends_row_kept = false;
+                if (doing != friends_doing) friends_doing = doing, friends->doing(doing);
+            }
             if (const uint64_t v = friends->version(); v != friends_version) {
                 friends_version = v;
                 const auto seen = friends->view();
-                if (const bool none = seen.state == net::FriendsClient::State::no_account; none || seen.known)
+                if (const bool none = seen.state == net::FriendsClient::State::no_account; none || seen.known) {
+                    if (const bool hide = !none && !seen.list.me.show_country; hide != settings.hide_country) {
+                        settings.hide_country = hide; // (from the next room or list on)
+                        settings_changed = true;
+                        net::LobbyClient::hide_country(hide);
+                    }
                     if (const std::string name = none ? "" : tools::clean_name(seen.list.me.name); name != settings.account_name) {
                         settings.account_name = name;
                         settings_changed = true;
@@ -8099,6 +8224,7 @@ int main(int argc, char** argv) {
                         if (menu_ready && menu.is_open() && menu.top_name() == "Network play") menu.refresh();
 #endif
                     }
+                }
                 if (seen.state != friends_state) {
                     static constexpr const char* kSaid[] = {"no account", "connecting", "online", "no connection", "resting until tomorrow", "turned off"};
                     friends_state = seen.state;
@@ -8411,7 +8537,7 @@ int main(int argc, char** argv) {
                         } else {
                             const int ms = v.round_trip;
                             r.ms = ms;
-                            r.bars = ms < 0 ? 0 : ms < 40 ? 4 : ms < 80 ? 3 : ms < 140 ? 2 : 1;
+                            r.bars = ui::signal_bars(ms);
                         }
                         break;
                     default: break;

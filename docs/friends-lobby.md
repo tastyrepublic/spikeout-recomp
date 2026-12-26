@@ -29,6 +29,40 @@ was up to 30 days before).
 - Several devices: online once; the game started last is shown; a change goes to every device at once.
 - A device not heard from for 90 s is gone (it sends "ping" every 30 s, which Cloudflare doesn't charge).
 
+## The button in the game
+
+Display > Friends button in game (settings.ini `show_friends`, off at first) keeps the button on screen with the menu
+closed: fainter, under the enemy's panel and over a network game's seats, clear of what the game draws, the widescreen HUD
+too. A click or tap opens the list alone, the menu's page hidden (`Menu::open_friends`); the pointer shows while the mouse
+moves. The Friends list hotkey (Controls; F3, no pad button at first; F is player 2's kick) is the menu's key for it too, and does the same with the button
+off, and closes it again. A game alone waits meanwhile, as with the menu. An action that opens a room shows the menu's page
+for it. The menu's smooth edges are drawn over the game while the button is there (as for a network game's seat list; 0.12 ms a
+frame at 2560x1440 on a GTX 1080), and nothing in the game's
+state or the network's messages.
+
+## Joining, watching and inviting
+
+- Each game tells the lobby the internet room it is in: its code, players, seats, whether it has started. Friends are told
+  all but the code. The lobby gives the code to one friend at the moment they press Join or Watch, or say yes to an invite,
+  and only if they may. Nothing of it is stored.
+- **Join:** a free seat; an Arcade link's room only before it starts. **Watch:** a network game that has started. Both only
+  with that player's "Friends can join my game" on and the player not hidden. A private room too: the switch decides.
+- **Invite:** into the room the game is in, whatever the switch says. With no room, a private one is opened first. A room on
+  one network only has no code: no invites, no way in; friends see "In a LAN room". An Arcade link's room opened this way has 2 seats (all must be taken to start).
+- An invite lasts 2 minutes, or until its room or connection is left, it is taken back, the friendship ends, or the invited player comes into that room another way. It goes to the
+  device being played on, else to all. One declined looks to its sender as one not answered.
+- At most 8 waiting, 60 an hour, 6 to the same friend in 15 minutes.
+- A friend's distance is estimated as a listed game's (`lobby/src/distance.js`), and not told if they hide their country.
+- Show my country off hides the flag in rooms and game lists too: the game's hello says `hide_country`
+  (`LobbyClient::hide_country`, kept in settings.ini for before the friends list is connected), and the lobby then tells
+  nobody. From the next room on; a listed game keeps its estimated time.
+- The friends part only hands over a code. Joining itself goes through the rooms' part exactly as Join by code does, so a
+  game on another version, full or closed is refused there, with the same words.
+- A game back after a cut tells its `run` (random, made at its start) at the login: the lobby ends that same run's older
+  connection at once, with its room and invites, instead of after 90 s of silence. Another window with the same key is
+  another run, and stays.
+- In a room of any kind no other can be joined: the round buttons only invite.
+
 ## Logging in with Discord
 
 A way into an account from another device, beside the recovery code. No password, no secret in the game, and nothing of Discord's
@@ -93,14 +127,14 @@ gone took 6 s in wrangler dev, 10 ms with it.
 - **No connection:** again after 5 to 60 s (any moment in it, so players don't all come at once), twice as long each time,
   15 minutes at most; at once when the player asks. The list stays as it was. A connection silent for 75 s is dead.
 - **The day's limit, or turned off:** again when the lobby says, up to 10 minutes later.
-- **What is played** (`doing`): the window tells it once a second at most, only when it changes: alone with the stage, in a
-  room, in an arcade link; nothing at the title, in the demo or while watching. Told again after each connection.
+- **What is played** (`doing`): the window looks four times a second and tells what changed: alone with the stage, in a
+  room or an arcade link (waiting or started, its players and code); nothing at the title, in the demo or while watching. Told again after each connection.
 
 `friendstool KEY_FILE` drives it by typed commands, in place of the menu.
 
 ## The panel
 
-`ui::FriendsPanel` (`src/ui/friends_panel.*`, `assets/ui/friends.*`): a button at the top right while the menu is open (F, or X
+`ui::FriendsPanel` (`src/ui/friends_panel.*`, `assets/ui/friends.*`): a button at the top right while the menu is open (its hotkey, F3 at first, or X
 on a controller) and the panel it opens beside the menu. A document of its own in the menu's RmlUi context. Not there without
 the lobby client, nor in a test run without SPIKEOUT_TEST_LOBBY: the menu is then as it was.
 
@@ -167,4 +201,4 @@ messages make it, the browser's way back). The window: `SPIKEOUT_TEST_DISCORD` (
 (pages to open go in this file, no browser).
 Not tried: the real Discord (how it answers a player who says no, and giving a token up without a secret, are not in its
 documentation), the real Cloudflare (nothing deployed), a real sleep of its object, thousands connected at once.
-Not written: Discord on the iPad, invites, joining and watching a friend's game.
+Not written: Discord on the iPad.

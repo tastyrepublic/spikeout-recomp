@@ -53,6 +53,7 @@ function game(file = newFile(), port = PORT, scale = 0.02) {
 			g.type(line);
 			return until("answer to " + line, () => { const i = seen.answer.findIndex((a) => a.to === to); return i >= 0 && seen.answer.splice(i, 1)[0]; });
 		},
+		answer: (to, is) => until("answer to " + to, () => { const i = seen.answer.findIndex((a) => a.to === to && is(a)); return i >= 0 && seen.answer.splice(i, 1)[0]; }),
 		quit: async () => { const end = new Promise((r) => p.once("exit", r)); g.type("quit"); const code = await end; running.delete(p); return code; },
 		kill: async () => { const end = new Promise((r) => p.once("exit", r)); p.kill("SIGKILL"), await end, running.delete(p); },
 	};
@@ -113,6 +114,28 @@ test("two players: found by code, friends, each seen to come, play and go", { sk
 	await c.kill(); // (a crash: its connection goes with it)
 	await bo((f) => !f.online);
 	await a.quit();
+});
+
+test("a friend's room joined and watched; an invite sent, taken back, declined, accepted; over with the connection", { skip }, async () => {
+	const a = await person("ANN"), b = await person("BO");
+	await friends(a, b);
+	const bo = (is) => a.view((v) => is(v.friends[0])), ann = (is) => b.view((v) => is(v.friends[0]));
+	assert.equal((await a.do(`invite ${b.me.id}`)).why, "room");
+	a.type("doing room 0 K7P4QX 1 4 0"), await ann((f) => f.join && f.taken === 1 && f.seats === 4 && !f.started);
+	const room = (r) => [r.why, r.code, r.kind, r.watch];
+	assert.deepEqual(room(await b.do(`join ${a.me.id}`)), ["", "K7P4QX", "room", false]);
+	a.type("doing room 2 K7P4QX 1 4 1"), await ann((f) => f.watch && f.started && f.stage === 2);
+	b.type(`watch ${a.me.id}`), await b.answer("join", (r) => r.watch && r.code === "K7P4QX");
+	assert.equal((await a.do(`invite ${b.me.id}`)).why, ""), await bo((f) => f.invited), await b.view((v) => v.invites.length === 1);
+	assert.deepEqual(b.notices.at(-1), { kind: "invite", id: a.me.id, name: "ANN" });
+	assert.equal((await a.do(`uninvite ${b.me.id}`)).why, ""), await bo((f) => !f.invited), await b.view((v) => !v.invites.length);
+	await a.do(`invite ${b.me.id}`), await b.view((v) => v.invites.length);
+	b.type(`no ${a.me.id}`), await b.view((v) => !v.invites.length), await sleep(300), await bo((f) => f.invited); // (not told)
+	await a.do(`uninvite ${b.me.id}`), await a.do(`invite ${b.me.id}`), await b.view((v) => v.invites.length);
+	b.type(`yes ${a.me.id}`), await b.view((v) => !v.invites.length), await bo((f) => !f.invited);
+	assert.match(b.said(), /"to":"answer"[^\n]*"code":"K7P4QX"/);
+	await a.do(`invite ${b.me.id}`), await b.view((v) => v.invites.length), await a.kill(), await b.view((v) => !v.invites.length);
+	await b.quit();
 });
 
 test("a second device by the recovery code; logged out from elsewhere; removed; deleted", { skip }, async () => {

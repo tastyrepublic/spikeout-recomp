@@ -1,5 +1,6 @@
 // The lobby run here for the friends' tests (wrangler dev), and a device of a player.
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +58,7 @@ export async function device(port, key = newKey(), address) {
 		send: (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m)),
 		next: (t, more = () => true) => take(t, (m) => m.t === t && more(m)),
 		do: async (m) => {
-			const own = { create: "state", login: "state", enter: "state", find: "found", blocked: "blocked", recovery: "recovery", ticket: "state", discord: "discord" }[m.t];
+			const own = m.t === "answer" && m.yes ? "room" : { create: "state", login: "state", enter: "state", find: "found", blocked: "blocked", recovery: "recovery", ticket: "state", discord: "discord", join: "room" }[m.t];
 			it.send(m);
 			return take(`answer to ${m.t}`, (r) => (r.t === "ok" && r.to === m.t) || (r.t === "error" && (r.to === m.t || r.to === undefined)) || (own && r.t === own));
 		},
@@ -70,4 +71,22 @@ export async function device(port, key = newKey(), address) {
 		close: async () => (ws.close(1000), sleep(100)),
 	};
 	return it;
+}
+
+// A connection as one cut without a word leaves it: it logs in and tells what it is told to, then never answers again, not
+// even our closing. gone(): the program ends.
+export async function deaf(port, messages) {
+	const s = connect(port, "127.0.0.1");
+	s.on("error", () => {});
+	let said = "";
+	s.on("data", (d) => (said += d.toString("latin1")));
+	const until = async (is) => { for (let i = 0; !is(); i++) if (i > 300) throw new Error("no answer: " + said.slice(0, 300)); else await sleep(20); };
+	s.write(`GET /v1/friends HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+	await until(() => said.includes("\r\n\r\n"));
+	for (const m of messages) {
+		const text = Buffer.from(JSON.stringify(m)), head = text.length < 126 ? [0x81, 0x80 | text.length] : [0x81, 0xfe, text.length >> 8, text.length & 255];
+		s.write(Buffer.concat([Buffer.from([...head, 0, 0, 0, 0]), text])); // (a mask of zeros)
+		if (m.t === "login") await until(() => said.includes('"t":"state"'));
+	}
+	return { gone: () => s.destroy() };
 }

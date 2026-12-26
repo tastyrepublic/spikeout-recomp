@@ -16,8 +16,10 @@ The friends list keeps:
 - reports about players: who sent it, about whom, the name and the reason
 - a fingerprint of each device's key and of your recovery code, never the code itself
 
-Friends see your name, picture, country, whether you are online and what you play. You can hide your country and your online
-status. Players who have your friend code see your name and picture.
+Friends see your name, picture, country, whether you are online, what you play and how full your room is, and about how long
+the connection to you takes. You can hide your country (and with it that time) and your online status, and turn off **Friends
+can join my game**. The room you are in, invites and roughly where you connect from are used while you are online and not
+stored. Players who have your friend code see your name and picture.
 
 ## If you log in with Discord
 
@@ -28,7 +30,8 @@ not kept. We don't ask for your email address, friends or servers. Discord is fo
 ## Playing online
 
 Players in one game connect to each other, so their computers see each other's internet address, unless the game goes over
-the relay. The lobby shows your player name and country in the list of games. Limits against misuse count by a fingerprint of
+the relay. The lobby shows your player name and country in the list of games, and players in your room
+see them too. If you hide your country in the friends list, it isn't shown there either. Limits against misuse count by a fingerprint of
 your internet address, kept for about two days at most in the friends list.
 
 ## Reports from the game

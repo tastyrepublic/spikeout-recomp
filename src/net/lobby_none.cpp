@@ -5,6 +5,7 @@ namespace net {
 
 bool LobbyClient::available() { return false; }
 bool LobbyClient::take_name_refused() { return false; }
+void LobbyClient::hide_country(bool) {}
 LobbyClient::LobbyClient() = default;
 LobbyClient::~LobbyClient() = default;
 std::string LobbyClient::error() const { return "built without the internet lobby"; }

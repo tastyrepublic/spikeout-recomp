@@ -7,6 +7,7 @@
 #include "net/names.hpp"
 #include "ui/assets.hpp"
 #include "ui/name_letters.hpp"
+#include "ui/signal_bars.hpp"
 #include "ui/switch_motion.hpp"
 
 #include "RmlUi_Renderer_SDL_GPU.h"
@@ -453,11 +454,7 @@ void Menu::set_net(const std::vector<NetRow>& rows, const std::string& header, c
                 for (const char d : digits) time += std::string("<span class=\"dg\">") + d + "</span>";
                 time += "&nbsp;ms";
             }
-            rml += "<div class=\"conn\"><span class=\"ms\">" + time + "</span><div class=\"bars " + (r.bars >= 3 ? "g" : r.bars == 2 ? "y" : "r") + "\">";
-            for (int b = 0; b < 4; ++b) // (whole pixels: Impl::px)
-                rml += "<div class=\"bar" + std::string(b < r.bars ? " on" : "") + "\" style=\"height: " + impl_->px(5 + 3 * b) +
-                       "; width: " + impl_->px(3) + "; margin-left: " + impl_->px(1) + "; border-width: " + impl_->px(1) + ";\"></div>";
-            rml += "</div></div>";
+            rml += "<div class=\"conn\"><span class=\"ms\">" + time + "</span>" + signal_bars_rml(r.bars, static_cast<float>(impl_->ratio)) + "</div>";
         }
         rml += "</div>";
         // (its badges on a line of their own under it: how its machine plays, and how often it was gone back for lately
@@ -669,7 +666,8 @@ void Menu::open(MenuPage root) {
     selected_ = first_selectable(stack_.back());
     build();
     impl_->doc->Show();
-    open_ = true;
+    set_alone(false);
+    open_ = true, friends_down_ = false, cursor_until_ = 0;
     if (friends_) friends_->menu_opened();
     SDL_ShowCursor();
 }
@@ -678,12 +676,56 @@ void Menu::close() {
     if (!impl_->doc) return;
     capture_ = nullptr;
     impl_->doc->Hide();
+    set_alone(false);
     open_ = false;
     pressed_ = false, refresh_due_ = false, held_page_.reset();
     stack_.clear();
     if (friends_) friends_->menu_closed(), impl_->doc->SetClass("elsewhere", false), impl_->doc->SetClass("beside", false), show_corner();
     text_input();
     SDL_HideCursor();
+}
+
+void Menu::open_friends(MenuPage root) {
+    if (!friends_ || open_) return;
+    open(std::move(root));
+    if (!open_) return;
+    set_alone(true);
+    impl_->doc->Hide();
+    if (!friends_->open()) friends_->show_friends(); // (else on an invite come since)
+}
+
+void Menu::set_alone(bool on) {
+    alone_ = on, beside_ = false;
+    if (friends_) friends_->alone(on);
+}
+
+bool Menu::close_friends() {
+    if (!alone_) return false;
+    leave();
+    return true;
+}
+
+void Menu::not_alone() {
+    if (alone_) set_alone(false), impl_->doc->Show();
+}
+
+Menu::FriendsButton Menu::friends_button(const SDL_Event& e) {
+    if (open_ || !friends_ || !friends_in_game_ || loading_shown_ || lost_shown_) return FriendsButton::none;
+    const float d = SDL_GetWindowPixelDensity(impl_->window);
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        const bool touch = e.motion.which == SDL_TOUCH_MOUSEID;
+        friends_->point_at_button(friends_->button_at(e.motion.x * d, e.motion.y * d), touch);
+        if (!touch) {
+            if (!cursor_until_) SDL_ShowCursor();
+            cursor_until_ = SDL_GetTicks() + 2000;
+        }
+        return FriendsButton::none;
+    }
+    if ((e.type != SDL_EVENT_MOUSE_BUTTON_DOWN && e.type != SDL_EVENT_MOUSE_BUTTON_UP) || e.button.button != SDL_BUTTON_LEFT) return FriendsButton::none;
+    const bool on = friends_->button_at(e.button.x * d, e.button.y * d);
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) return (friends_down_ = on) ? FriendsButton::used : FriendsButton::none;
+    if (!std::exchange(friends_down_, false)) return FriendsButton::none;
+    return on ? FriendsButton::pressed : FriendsButton::used;
 }
 
 // The player closes it: something unsaved in the friends panel asked about first.
@@ -695,6 +737,7 @@ void Menu::push(MenuPage page) {
     selected_stack_.push_back(selected_);
     stack_.push_back(std::move(page));
     selected_ = first_selectable(stack_.back());
+    not_alone();
     build();
 }
 
@@ -806,13 +849,8 @@ void Menu::build() {
                (it.tall ? "<span class=\"line\">" + escape(it.label) + "</span><span class=\"detail\">" + escape(it.detail) + "</span>"
                         : escape(it.label)) +
                (it.watchers > 0 ? "<img class=\"eye\" sprite=\"eye\"/>" + std::to_string(it.watchers) : std::string()) + "</span>";
-        if (it.estimate_ms >= 0) { // (the same bars as the seat list's, by the same bands)
-            const int ms = it.estimate_ms, bars = ms < 40 ? 4 : ms < 80 ? 3 : ms < 140 ? 2 : 1;
-            rml += "<span class=\"speed\"><span class=\"bars " + std::string(bars >= 3 ? "g" : bars == 2 ? "y" : "r") + "\">";
-            for (int b = 0; b < 4; ++b)
-                rml += "<span class=\"bar" + std::string(b < bars ? " on" : "") + "\" style=\"height: " + impl_->px(4 + 4 * b) +
-                       "; width: " + impl_->px(4) + "; margin-left: " + impl_->px(2) + "; border-width: " + impl_->px(1) + ";\"></span>";
-            rml += "</span><span>~" + std::to_string(ms) + " ms</span></span>"; // (its own span: loose text in a flex box isn't drawn)
+        if (it.estimate_ms >= 0) {
+            rml += "<span class=\"speed\">" + signal_bars_rml(signal_bars(it.estimate_ms), static_cast<float>(impl_->ratio)) + "<span>~" + std::to_string(it.estimate_ms) + " ms</span></span>"; // (its own span: loose text in a flex box isn't drawn)
         }
         // (a bar: its fill as wide as the share done; its end flat until it's full; an arcade link room's links coloured
         // by their grade, shorter beside a pill)
@@ -1341,6 +1379,17 @@ bool Menu::handle_event(const SDL_Event& e) {
         const bool used = friends_->event(e, p.code || p.text, !p.code && !p.text && (row >= p.items.size() || !p.items[row].change));
         text_input();
         if (used) return true;
+        if (alone_ && e.type != SDL_EVENT_MOUSE_MOTION) { // (the menu's page isn't there: a press beside the list goes back to the game)
+            // (the left button only, down and up beside it; and what closes the menu, or goes back from its first page)
+            const bool left = (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.button == SDL_BUTTON_LEFT;
+            const int b = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? e.gbutton.button : -1;
+            if (left && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) beside_ = true;
+            else if ((left && std::exchange(beside_, false)) || (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) || b == SDL_GAMEPAD_BUTTON_EAST ||
+                     b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_BACK || b == SDL_GAMEPAD_BUTTON_GUIDE || b == SDL_GAMEPAD_BUTTON_TOUCHPAD)
+                leave();
+            return e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL ||
+                   e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP || e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
+        }
     }
     if (!stack_.empty() && stack_.back().text && text_event(e)) return true;
     if (!stack_.empty() && stack_.back().code && code_event(e)) return true;
@@ -1432,7 +1481,11 @@ bool Menu::handle_event(const SDL_Event& e) {
 }
 
 void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t width, uint32_t height) {
-    if ((!open_ && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_ && !lost_shown_) || !impl_->ctx) return;
+    if (alone_ && !friends_->open()) close(); // (the list closed: back in the game)
+    if (cursor_until_ && SDL_GetTicks() > cursor_until_) cursor_until_ = 0, SDL_HideCursor();
+    const bool button = friends_ && friends_in_game_ && !open_ && !loading_shown_ && !cover_shown_ && !lost_shown_;
+    if (friends_) friends_->in_game(friends_in_game_ && !loading_shown_ && !cover_shown_ && !lost_shown_);
+    if ((!open_ && !button && !fps_shown_ && !net_shown_ && !loading_shown_ && !banner_shown_ && !cover_shown_ && !lost_shown_) || !impl_->ctx) return;
     impl_->ctx->SetDimensions(Rml::Vector2i(static_cast<int>(width), static_cast<int>(height)));
     impl_->ratio = static_cast<float>(height) / 720.0f;
     impl_->ctx->SetDensityIndependentPixelRatio(static_cast<float>(height) / 720.0f);
@@ -1445,7 +1498,7 @@ void Menu::render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* swapchain, uint32_t
         }
     }
     impl_->ctx->Update();
-    impl_->gfx->BeginFrame(cmd, swapchain, width, height, open_ || loading_shown_ || lost_shown_); // (smooth edges: not over a game in play, whose GPU time is its own)
+    impl_->gfx->BeginFrame(cmd, swapchain, width, height, open_ || button || net_shown_ || banner_shown_ || loading_shown_ || lost_shown_); // (smooth edges for round shapes: 0.12 ms at 2560x1440 on a GTX 1080; the frame rate alone, only text, goes without)
     impl_->ctx->Render();
     impl_->gfx->EndFrame();
 }

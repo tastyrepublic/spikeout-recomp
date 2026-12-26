@@ -12,16 +12,24 @@
 //   ticket {key, ticket}      by Discord (below): this new device added -> state, or error "none" (nobody's: a create {.., discord: true}
 //                             over this connection makes an account with it)
 //   discord may come before them, over the same connection
-//   state {ping, me, friends, requests, sent}
+//   state {ping, me, friends, requests, sent, invites}
 //     me       {id, name, pic, code, country, show_country, online, join, devices, recovery, discord, renamed}
-//     friends  [{id, name, pic, tail, country, online, kind, stage, join, ago, nick, since, fresh}]
-//              (tail: the end of their friend code; ago: s since last seen, -1 none; fresh: accepted while you were away)
+//     friends  [{id, name, pic, tail, country, online, kind, stage, taken, seats, started, lan, join, watch, ms, ago, nick, since, fresh}]
+//              (tail: the end of their friend code; ago: s since last seen, -1 none; fresh: accepted while you were away;
+//              join, watch: whether this player may now; ms: to them, estimated from where both are, -1 not known)
+//     invites  [{id, kind, taken, seats, started, left}]  (to a friend's room, left: s)
 //     requests, sent  [{id, name, pic, ago}]
 // Then:
 //   set {name, pic, show_country, online, join}  (any of them)     nick {id, nick}
 //   find {code} -> found {code, name, pic}       ask {code}        accept, decline, cancel, remove, block, unblock {id}
 //   report {id, why: 0-2[, block]}               blocked -> blocked {players}
-//   doing {kind: "", "alone", "room" or "direct", stage}  (what this device plays)
+//   doing {kind: "", "alone", "room" or "direct", stage[, room, taken, seats, started, lan]}  (what this device plays; room: the code of the
+//                             internet room it is in, never told but by the two below; "direct": an Arcade link's)
+//   join {id[, watch]}        a friend's room -> room {to, id, code, kind, watch}, or error "gone"
+//   invite {id}               to the room this device is in -> invited {id, left}; the friend: invite {id, ...}, on the device it plays
+//                             on, else on all. Until INVITE is over, uninvite {id}, or the room or the connection is left:
+//                             then noinvite {id}, and noinvited {id} to this device
+//   answer {id, yes}          an invite's: yes -> room (as join); no: the friend isn't told
 //   recovery -> recovery {code}  (a new one, told once; the old one stops)
 //   discord {port, path} -> discord {url}   the player's browser to be sent to url (src/discord.js); once done there it comes to
 //                             http://127.0.0.1:port/path?ticket=..., or ?no=(cancelled, fault or ended). Asked again: the one before is over
@@ -37,6 +45,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { discordPage } from "./discord.js";
+import { estimate } from "./distance.js";
 import { clean, fine } from "./names.js";
 
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // (32: no I, O, 0, 1)
@@ -49,6 +58,8 @@ const PING = 30; // s
 const GONE = 90e3; // ms (as a room's host)
 const SWEEP = 60e3; // ms between looks for devices gone without a word, while any is connected
 const HOUR = 3600e3;
+const INVITE = 2 * 60e3, INVITES = 8; // (ms an invite lasts; how many wait at once)
+const ROOM_CODE = /^[A-HJ-NP-Z2-9]{6}$/; // (src/index.js, CODE_LETTERS)
 // How often one may: [times, within ms]. By account, but those marked by address.
 const OFTEN = {
 	create: [10, DAY], // address
@@ -62,6 +73,8 @@ const OFTEN = {
 	recovery: [10, DAY],
 	discord: [30, DAY], // (by address before a login)
 	report: [20, DAY],
+	invite: [60, HOUR],
+	invited: [6, HOUR / 4], // the same friend
 };
 // The day's limit, well below what Cloudflare gives the whole lobby for nothing (100,000 requests, 5 M rows read, 100,000
 // written): past it the friends rest until midnight UTC and the rooms go on.
@@ -136,7 +149,7 @@ export class Friends extends DurableObject {
 		this.devices = new Map(); // account -> its connections (made again here after sleeping)
 		for (const ws of ctx.getWebSockets()) {
 			const a = ws.deserializeAttachment();
-			if (a && a.id) this.attach(a.id, ws);
+			if (a && a.id && !a.over) this.attach(a.id, ws);
 		}
 		this.entering = new Set(), this.woke = Date.now();
 		this.messages = new Map(), this.addresses = new Map(); // (FLOOD)
@@ -206,7 +219,9 @@ export class Friends extends DurableObject {
 		if (!this.env.FRIENDS_TEST && (seen.n > FLOOD.minute || seen.all > FLOOD.day)) return new Response("too many", { status: 429, headers: { "Retry-After": "300" } });
 		const [client, server] = Object.values(new WebSocketPair());
 		this.ctx.acceptWebSocket(server);
-		server.serializeAttachment({ id: "", key: "", address, country: (request.cf && request.cf.country) || "", at: now, heard: now, origin: new URL(request.url).origin });
+		server.serializeAttachment({ id: "", key: "", address, country: (request.cf && request.cf.country) || "",
+			lat: parseFloat(request.cf?.latitude), lon: parseFloat(request.cf?.longitude), // (roughly where, with the connection only: the time to a friend)
+			at: now, heard: now, origin: new URL(request.url).origin });
 		if (!this.sweeping && !(await this.ctx.storage.getAlarm())) await this.sweepLater();
 		this.sweeping = true;
 		return new Response(null, { status: 101, webSocket: client });
@@ -249,6 +264,10 @@ export class Friends extends DurableObject {
 	left(ws) {
 		const a = ws.deserializeAttachment() || {}, all = this.devices.get(a.id);
 		if (!all || !all.delete(ws)) return; // (never logged in, or let go already)
+		this.endInvites(ws, a);
+		// (kept with it: one that never answers our closing is still there, half closed, when this object wakes)
+		a.over = 1;
+		ws.serializeAttachment(a);
 		if (!all.size) this.devices.delete(a.id);
 		else if (!a.kind) return;
 		const me = this.account(a.id);
@@ -269,6 +288,7 @@ export class Friends extends DurableObject {
 
 	async webSocketMessage(ws, message) {
 		const a = ws.deserializeAttachment() || {};
+		if (a.over) return this.end(ws);
 		this.charge(1 / 20);
 		const who = a.id || a.address, sent = (this.messages.get(who) || 0) + 1;
 		this.messages.set(who, sent);
@@ -290,7 +310,7 @@ export class Friends extends DurableObject {
 				if (!a.id || !this.devices.get(a.id)?.has(ws)) throw refuse("login");
 				if (!Object.hasOwn(DOES, m.t)) throw refuse("message");
 				await DOES[m.t].call(this, a.id, m, ws, a);
-				if (!["find", "blocked", "recovery", "discord"].includes(m.t)) this.tell(ws, { t: "ok", to: m.t });
+				if (!["find", "blocked", "recovery", "discord", "join"].includes(m.t) && !(m.t === "answer" && m.yes)) this.tell(ws, { t: "ok", to: m.t });
 				if (m.t === "forget" || m.t === "delete") this.end(ws);
 			}
 		} catch (e) {
@@ -357,10 +377,14 @@ export class Friends extends DurableObject {
 		}
 		if (a.id || ws.readyState !== WebSocket.OPEN) return; // (gone while the hash was made)
 		a.id = id, a.key = key;
+		if (typeof m.run === "string" && /^[0-9a-f]{32}$/.test(m.run)) a.run = m.run;
 		delete a.discord, delete a.found;
 		ws.serializeAttachment(a);
 		const alone = !this.devices.has(id);
 		this.attach(id, ws);
+		// (this same running game's connection before: cut without the lobby told, or it wouldn't be back. Its room and its
+		// invites are over now, not once it has been silent for GONE)
+		if (a.run) for (const old of [...this.devices.get(id)]) if (old !== ws && old.deserializeAttachment()?.run === a.run) this.left(old), this.end(old);
 		const me = this.account(id);
 		// (last seen kept from the start too: a lobby being updated closes everyone without a word)
 		const country = me.show_country ? a.country : "";
@@ -374,8 +398,9 @@ export class Friends extends DurableObject {
 		const friends = this.q(`SELECT a.*, f.nick, f.since, f.fresh FROM friends f JOIN accounts a ON a.id = f.friend WHERE f.account = ?`, id);
 		this.tell(ws, {
 			t: "state", ping: PING, me: this.mine(me),
-			friends: friends.map((f) => ({ ...this.shown(f), nick: f.nick, since: f.since, fresh: Boolean(f.fresh) })),
+			friends: friends.map((f) => ({ ...this.shown(f), ms: this.apart(f, id), nick: f.nick, since: f.since, fresh: Boolean(f.fresh) })),
 			requests: this.asking(id).map(asked), sent: this.waiting(id).map(asked),
+			invites: friends.map((f) => this.inviteOf(f.id, id)).filter(Boolean).map((i) => invitation(i.from, i.a, i.it)),
 		});
 		if (friends.some((f) => f.fresh)) this.q(`UPDATE friends SET fresh = 0 WHERE account = ? AND fresh = 1`, id);
 		if ((alone || moved) && me.online) this.tellFriends(id, me, friends);
@@ -444,20 +469,63 @@ export class Friends extends DurableObject {
 	tellMe(id) {
 		if (this.devices.has(id)) this.tellAll(id, { t: "me", me: this.mine(this.account(id)) });
 	}
-	// A friend, to a friend: nothing of what a hidden one does.
-	shown(f) {
-		const online = Boolean(f.online) && this.devices.has(f.id);
-		let game = null; // (on several devices: the one started last)
-		if (online) for (const ws of this.devices.get(f.id)) {
+	// What an account plays: on several devices, the game started last.
+	game(id) {
+		let game = null;
+		for (const ws of this.devices.get(id) || []) {
 			const a = ws.deserializeAttachment() || {};
 			if (a.kind && (!game || a.since > game.since)) game = a;
 		}
+		return game;
+	}
+	// The time to a friend (ms, estimated; -1: not known, or one of them hides where they are).
+	apart(f, id) {
+		if (!f.online || !f.show_country || !this.devices.has(f.id) || !this.devices.has(id)) return -1;
+		const [a, b] = [f.id, id].map((who) => [...this.devices.get(who)][0].deserializeAttachment() || {});
+		return estimate(a, b);
+	}
+	// A friend, to a friend: nothing of what a hidden one does.
+	shown(f) {
+		const online = Boolean(f.online) && this.devices.has(f.id);
+		const game = online ? this.game(f.id) : null, open = online && Boolean(f.joinable) && Boolean(game?.room);
 		return { id: f.id, name: f.name, pic: f.pic, tail: f.code.slice(-4), country: f.show_country ? f.country : "", online, kind: game ? game.kind : "", stage: game ? game.stage : 0,
-			join: online && Boolean(f.joinable), ago: online ? 0 : ago(f.seen) };
+			taken: game?.taken || 0, seats: game?.seats || 0, started: Boolean(game?.started), lan: Boolean(game?.lan),
+			join: open && roomFor(game), watch: open && game.kind === "room" && game.started, ago: online ? 0 : ago(f.seen) };
 	}
 	tellFriends(id, me = this.account(id), friends = this.q(`SELECT friend AS id FROM friends WHERE account = ?`, id)) {
 		const m = { t: "friend", ...this.shown(me) };
-		for (const f of friends) if (this.devices.has(f.id)) this.tellAll(f.id, m);
+		for (const f of friends) if (this.devices.has(f.id)) this.tellAll(f.id, { ...m, ms: this.apart(me, f.id) });
+	}
+	// ---- Invites ----
+	// Notes at the connection of the device that sent them (in its room): nothing is stored, and they go with it.
+	// (one the invited may see: not over, not declined; from several devices, the last one sent)
+	inviteOf(from, to) {
+		let last = null;
+		for (const ws of this.devices.get(from) || []) {
+			const a = ws.deserializeAttachment() || {};
+			const it = (a.invites || []).find((i) => i.to === to && i.until > Date.now() && !i.no);
+			if (it && (!last || it.until > last.it.until)) last = { from, ws, a, it };
+		}
+		return last;
+	}
+	// This device's to `only`, or all of them: over (the room or the connection left, a friend removed).
+	endInvites(ws, a, only = "") {
+		const over = (a.invites || []).filter((i) => !only || i.to === only);
+		if (!over.length) return;
+		a.invites = a.invites.filter((i) => !over.includes(i));
+		ws.serializeAttachment(a);
+		for (const i of over) {
+			if (!i.no && i.until > Date.now() && !this.inviteOf(a.id, i.to)) this.tellAll(i.to, { t: "noinvite", id: a.id });
+			this.tell(ws, { t: "noinvited", id: i.to });
+		}
+	}
+	// A player come into a room another way than by the invite to it: that invite is over (one declined too).
+	cameIn(id, room, friends) {
+		for (const f of friends)
+			for (const ws of this.devices.get(f.id) || []) {
+				const a = ws.deserializeAttachment() || {};
+				if (a.room === room && (a.invites || []).some((i) => i.to === id)) this.endInvites(ws, a, id);
+			}
 	}
 	// Requests to this player, those it may see; and those it sent (as waiting, whatever became of them).
 	asking(id) {
@@ -494,12 +562,13 @@ export class Friends extends DurableObject {
 			this.q(`INSERT OR REPLACE INTO friends (account, friend, since, fresh) VALUES (?, ?, ?, ?)`, one, other, now, Number(away));
 			if (away) continue;
 			// (the friend first: the game tells the one whose request was waiting, and still has it then)
-			this.tellAll(one, { t: "friend", ...this.shown(this.account(other)), nick: "", since: now, fresh: true });
+			this.tellAll(one, { t: "friend", ...this.shown(this.account(other)), ms: this.apart(this.account(other), one), nick: "", since: now, fresh: true });
 			this.tellAll(one, { t: "nosent", id: other }), this.tellAll(one, { t: "norequest", id: other });
 		}
 	}
 	unfriend(id, other) {
 		if (!this.isFriend(id, other)) return;
+		for (const [from, to] of [[id, other], [other, id]]) for (const ws of this.devices.get(from) || []) this.endInvites(ws, ws.deserializeAttachment() || {}, to);
 		this.q(`DELETE FROM friends WHERE account = ? AND friend = ?`, id, other), this.q(`DELETE FROM friends WHERE account = ? AND friend = ?`, other, id);
 		this.tellAll(id, { t: "unfriend", id: other }), this.tellAll(other, { t: "unfriend", id });
 	}
@@ -645,12 +714,63 @@ const DOES = {
 	},
 	doing(id, m, ws, a) {
 		const kind = ["alone", "room", "direct"].includes(m.kind) ? m.kind : "", stage = kind ? Math.min(15, Math.max(0, Number(m.stage) | 0)) : 0;
-		if (kind === (a.kind || "") && stage === (a.stage || 0)) return;
-		if (kind !== (a.kind || "")) a.since = Date.now();
-		a.kind = kind, a.stage = stage;
+		const inRoom = kind === "room" || kind === "direct", count = (n) => (inRoom ? Math.min(4, Math.max(0, Number(n) | 0)) : 0);
+		const now = { kind, stage, room: inRoom && typeof m.room === "string" && ROOM_CODE.test(m.room) ? m.room : "", taken: count(m.taken), seats: count(m.seats), started: inRoom && m.started === true, lan: inRoom && m.lan === true };
+		if (Object.keys(now).every((k) => now[k] === (a[k] || (typeof now[k] === "boolean" ? false : typeof now[k] === "number" ? 0 : "")))) return;
+		if (kind !== (a.kind || "") || now.room !== (a.room || "")) a.since = Date.now();
+		const came = now.room && now.room !== (a.room || "");
+		if (now.room !== (a.room || "")) this.endInvites(ws, a);
+		Object.assign(a, now);
 		ws.serializeAttachment(a);
 		const me = this.account(id);
-		if (me.online) this.tellFriends(id, me);
+		if (!me.online && !came) return;
+		const friends = this.q(`SELECT friend AS id FROM friends WHERE account = ?`, id);
+		if (came) this.cameIn(id, now.room, friends);
+		if (me.online) this.tellFriends(id, me, friends);
+	},
+	join(id, m, ws) {
+		if (typeof m.id !== "string" || !this.isFriend(id, m.id)) throw refuse("who");
+		const f = this.shown(this.account(m.id));
+		if (!(m.watch === true ? f.watch : f.join)) throw refuse("gone");
+		this.tell(ws, { t: "room", to: "join", id: m.id, code: this.game(m.id).room, kind: f.kind, watch: m.watch === true });
+	},
+	invite(id, m, ws, a) {
+		if (typeof m.id !== "string" || !this.isFriend(id, m.id)) throw refuse("who");
+		if (!a.room) throw refuse("room");
+		if (!roomFor(a)) throw refuse(a.taken >= a.seats ? "seats" : "started");
+		const now = Date.now(), you = this.account(m.id), theirs = [...(this.devices.get(m.id) || [])].map((d) => [d, d.deserializeAttachment() || {}]);
+		if (!you.online || !theirs.length) throw refuse("away"); // (hidden, or not here: the same word)
+		if (theirs.some(([, t]) => t.room === a.room)) throw refuse("in");
+		const live = (a.invites || []).filter((i) => i.until > now);
+		if (live.some((i) => i.to === m.id)) throw refuse("invited"); // (declined too: told as waiting)
+		if (live.length >= INVITES) throw refuse("many");
+		this.may("invite", id), this.may(`invited:${m.id}`, id);
+		this.spend("invite", id), this.spend(`invited:${m.id}`, id);
+		const it = { to: m.id, until: now + (Number(this.env.FRIENDS_INVITE) || INVITE) };
+		a.invites = [...live, it];
+		ws.serializeAttachment(a);
+		this.tell(ws, { t: "invited", id: m.id, left: left(it) });
+		const playing = theirs.filter(([, t]) => t.kind), text = { t: "invite", ...invitation(id, a, it) };
+		for (const [d] of playing.length ? playing : theirs) this.tell(d, text);
+	},
+	uninvite(id, m, ws, a) {
+		if (typeof m.id === "string") this.endInvites(ws, a, m.id);
+	},
+	answer(id, m, ws) {
+		const i = typeof m.id === "string" && this.isFriend(id, m.id) && this.inviteOf(m.id, id);
+		if (!i) throw refuse("ended");
+		if (m.yes === true) {
+			if (!roomFor(i.a)) throw refuse(i.a.taken >= i.a.seats ? "seats" : "started");
+			this.endInvites(i.ws, i.a, id); // (its other devices told by it too)
+			return this.tell(ws, { t: "room", to: "answer", id: m.id, code: i.a.room, kind: i.a.kind, watch: false });
+		}
+		for (const from of this.devices.get(m.id) || []) { // (all of theirs: they may have asked from two devices)
+			const a = from.deserializeAttachment() || {}, theirs = (a.invites || []).filter((x) => x.to === id);
+			if (!theirs.length) continue;
+			for (const x of theirs) x.no = 1;
+			from.serializeAttachment(a);
+		}
+		this.tellAll(id, { t: "noinvite", id: m.id });
 	},
 	async recovery(id, m, ws) {
 		this.may("recovery", id), this.spend("recovery", id);
@@ -703,7 +823,7 @@ const DOES = {
 		this.q(`DELETE FROM requests WHERE target = ?`, id), this.q(`DELETE FROM requests WHERE sender = ?`, id);
 		this.q(`DELETE FROM blocks WHERE account = ?`, id), this.q(`DELETE FROM blocks WHERE blocked = ?`, id);
 		this.q(`DELETE FROM reports WHERE sender = ? OR about = ?`, id, id);
-		this.q(`DELETE FROM uses WHERE who = ? OR kind = ?`, id, `again:${id}`);
+		this.q(`DELETE FROM uses WHERE who = ? OR kind IN (?, ?)`, id, `again:${id}`, `invited:${id}`);
 		this.q(`DELETE FROM logins WHERE account = ?`, id), this.q(`DELETE FROM devices WHERE account = ?`, id);
 		this.q(`DELETE FROM accounts WHERE id = ?`, id);
 		const all = this.devices.get(id) || [];
@@ -728,6 +848,10 @@ function lookUp(it, id, text) {
 	return you;
 }
 const ago = (at) => (at ? Math.max(0, Math.round((Date.now() - at) / 1000)) : -1);
+// Whether one more can come into a room as a player (an Arcade link's: only before it starts).
+const roomFor = (a) => a.taken < a.seats && !(a.kind === "direct" && a.started);
+const left = (invite) => Math.max(1, Math.round((invite.until - Date.now()) / 1000));
+const invitation = (from, a, invite) => ({ id: from, kind: a.kind, taken: a.taken, seats: a.seats, started: Boolean(a.started), left: left(invite) });
 const asked = (r) => ({ id: r.id, name: r.name, pic: r.pic, ago: ago(r.at) });
 const picture = (n) => (Number.isInteger(n) && n >= 0 && n < 256 ? n : 0); // (0: the "?"; one a game doesn't know is shown as it)
 

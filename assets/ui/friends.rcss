@@ -15,14 +15,18 @@ div { display: block; }
 /* The button. */
 #fw { display: none; position: absolute; right: 48dp; top: 22dp; height: 42dp; box-sizing: border-box; align-items: center;
 	padding: 0 14dp; border: 2dp #ff6a1f; border-radius: 21dp; background-color: #140604e0; color: #ff9a3c; font-size: 21dp;
-	pointer-events: auto; transition: background-color color 0.14s; }
+	pointer-events: auto; transition: background-color color border-color 0.14s, top right 0.2s cubic-out; }
 .sq #fw { right: 24dp; }
-.menu #fw { display: flex; }
+.menu #fw, .play #fw { display: flex; }
+.play #fw { background-color: #14060480; border-color: #ff6a1fa0; color: #ff9a3cd0; } /* (in the game: fainter) */
+.play #fw, .sq.play #fw { top: 116dp; right: 16dp; } /* (clear of what the game draws: under the enemy's panel, over the seats) */
+.play #fw .ic { image-color: #ff9a3cd0; }
+.play #fw.at { background-color: #140604e0; border-color: #ff6a1f; color: #ff9a3c; }
 .open #fw { background-color: #ff6a1f; color: #1a0705; }
 #fw .ic { width: 25dp; height: 25dp; image-color: #ff9a3c; }
 .open #fw .ic { image-color: #1a0705; }
 #fw span { margin-left: 9dp; }
-.bdg { height: 20dp; line-height: 20dp; padding: 0 6.5dp; border-radius: 10dp; background-color: #e8251f; color: #ffffff; font-size: 15dp; }
+.bdg { height: 20dp; line-height: 20dp; min-width: 8dp; padding: 0 6dp; text-align: center; border-radius: 10dp; background-color: #e8251f; color: #ffffff; font-size: 15dp; } /* (one digit: a circle, 20 wide too; more: a pill) */
 .kc { box-sizing: border-box; min-width: 22dp; height: 22dp; line-height: 18dp; border: 2dp #b9754a; border-radius: 5dp; font-size: 14dp;
 	text-align: center; padding: 0 4dp; color: #b9754a; }
 .pad .kc { border-radius: 11dp; }
@@ -80,6 +84,8 @@ div { display: block; }
 .val { color: #ff9a3c; font-size: 18dp; margin-left: 8dp; }
 .row.sel .val { color: #1a0705; }
 .flag { width: 20dp; height: 15dp; margin-left: 8dp; border: 1dp #000000; }
+.nm .flag { width: 16dp; height: 12dp; margin-left: 7dp; }
+.row.dim .flag { image-color: #ffffff80; }
 
 /* A player's picture (made from the player's ROM, ui/faces.cpp); without them a question mark on this ground. */
 .face { box-sizing: border-box; width: 30dp; height: 34dp; line-height: 32dp; border: 1dp #000000; text-align: center; font-size: 25dp;
@@ -106,7 +112,16 @@ div { display: block; }
 /* A row's own round buttons: one style. */
 .ib { display: flex; position: relative; width: 36dp; height: 36dp; margin-left: 4dp; border-radius: 18dp; align-items: center; justify-content: center; }
 .ib .ic { width: 22dp; height: 22dp; margin: 0; }
+.noib { flex: 0 0 auto; width: 36dp; margin-left: 4dp; } /* (no button: its place kept, the bars in one column) */
 .ib.yes .ic { image-color: #5fd35f; }
+.ib.wait .ic { image-color: #ffd34a; }
+.bars { display: flex; flex: 0 0 auto; align-items: flex-end; height: 16dp; margin: 0 4dp 0 6dp; } /* (as the seat list's in a game: menu.cpp) */
+.bar { width: 3dp; margin-left: 1dp; background-color: #4a4a4a; border: 1dp #000000; }
+.bars.g .on { background-color: #5fd35f; }
+.bars.y .on { background-color: #ffd34a; }
+.bars.r .on { background-color: #e05555; }
+.row.sel .bar { background-color: #1a070540; border-color: transparent; } /* (dark there, as the row's text and icons) */
+.row.sel .bars .bar.on { background-color: #1a0705; }
 .row.sel .ib { background-color: #1a070526; }
 .row.sel .ib .ic { image-color: #1a0705; }
 .ib.at { background-color: #ff9a3c30; }

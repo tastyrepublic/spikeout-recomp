@@ -47,6 +47,9 @@ public:
     // The lobby refused this player's name (bad words: lobby/src/names.js) and gave the others a plain one instead: true
     // once each time a connection hears it, whichever it was.
     static bool take_name_refused();
+    // Show my country is off (the friends list's switch): said in every hello from now on, so the lobby tells nobody this
+    // player's country (no flag in rooms and game lists).
+    static void hide_country(bool hide);
     bool connected() const { return connected_; }
     bool failed() const { return failed_; }
     std::string error() const;

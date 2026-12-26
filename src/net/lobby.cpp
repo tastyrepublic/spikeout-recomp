@@ -72,6 +72,11 @@ std::string LobbyClient::error() const {
     return error_;
 }
 
+namespace {
+std::atomic<bool> country_hidden{false};
+}
+void LobbyClient::hide_country(bool hide) { country_hidden = hide; }
+
 void LobbyClient::connect(const std::string& build, const std::string& name, const std::string& url, const std::string& kind) {
     if (thread_.joinable()) return;
     Json hello = Json::object();
@@ -79,6 +84,7 @@ void LobbyClient::connect(const std::string& build, const std::string& name, con
     const char* test = std::getenv("SPIKEOUT_TEST_LOBBY");
     hello.set("t", "hello"), hello.set("build", build), hello.set("name", name), hello.set("version", SPIKEOUT_VERSION);
     hello.set("names", true); // (this version tells its player when a name is refused: take_name_refused)
+    if (country_hidden) hello.set("hide_country", true);
     if (!kind.empty()) hello.set("kind", kind);
     open(test && *test ? test : url, hello.dump(), 20);
 }

@@ -2,6 +2,7 @@
 
 #include "net/names.hpp"
 #include "ui/assets.hpp"
+#include "ui/signal_bars.hpp"
 #include "ui/switch_motion.hpp"
 
 #include <RmlUi/Core.h>
@@ -61,8 +62,8 @@ std::string face(int pic, const std::string& cls = "", bool off = false) {
            " cover);\"></div>";
 }
 
-std::string label(const std::string& name, const std::string& detail = {}, const std::string& tag = {}) {
-    return "<div class=\"label\"><div class=\"nm\">" + escape(name) + (tag.empty() ? "" : "<span class=\"tg\"> &nbsp;" + escape(tag) + "</span>") +
+std::string label(const std::string& name, const std::string& detail = {}, const std::string& tag = {}, const std::string& flag = {}) {
+    return "<div class=\"label\"><div class=\"nm\">" + escape(name) + flag + (tag.empty() ? "" : "<span class=\"tg\"> &nbsp;" + escape(tag) + "</span>") +
            "</div>" + (detail.empty() ? "" : "<div class=\"detail\">" + escape(detail) + "</div>") + "</div>";
 }
 
@@ -70,10 +71,17 @@ int64_t since(FriendsPanel::Clock::time_point t) { return std::chrono::duration_
 
 std::string playing_text(const net::FriendsList::Friend& f) {
     const std::string stage = f.stage > 0 ? "stage " + std::to_string(f.stage) : "";
+    const bool direct = f.kind == "direct";
+    if ((direct || f.kind == "room") && !f.started && f.seats > 0) return (direct ? f.lan ? "Arcade link on LAN, " : "Arcade link room, " : f.lan ? "In a LAN room, " : "In a room, ") + std::to_string(f.taken) + "/" + std::to_string(f.seats);
+    if (f.kind == "room" && f.lan) return stage.empty() ? "In a LAN game" : "LAN game, " + stage;
     if (f.kind == "room") return stage.empty() ? "In a network game" : "Network game, " + stage;
     if (f.kind == "direct") return stage.empty() ? "In an arcade link" : "Arcade link, " + stage;
     if (f.kind == "alone") return stage.empty() ? "Playing alone" : "Playing alone, " + stage;
     return "Online";
+}
+
+std::string invite_text(const net::FriendsList::Invite& i) {
+    return std::string(i.kind == "direct" ? "Arcade link with you, " : "Invites you, ") + std::to_string(i.taken) + "/" + std::to_string(i.seats);
 }
 
 std::string sent_text(int64_t s) {
@@ -133,6 +141,7 @@ bool FriendsPanel::init(Rml::Context* context, SDL_Window* window, const std::se
     if (way_ < 0 || way_ >= kChineseWays) // (what most there use)
         way_ = static_cast<int>(region() == Region::taiwan ? ChineseWay::bopomofo : region() == Region::hong_kong ? ChineseWay::quick : ChineseWay::pinyin);
     if (doc_) doc_->SetClass("gone", true);
+    room_was_ = in_room();
     return doc_ != nullptr;
 }
 
@@ -142,11 +151,17 @@ void FriendsPanel::menu_opened() {
     if (!doc_ || menu_) return;
     menu_ = true, dirty_ = true;
     doc_->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
-    doc_->SetClass("menu", true);
-    if (Rml::Element* b = el("fw")) {
+    doc_->SetClass("menu", true), doc_->SetClass("play", false);
+    if (Rml::Element* b = in_game_ ? nullptr : el("fw")) { // (there already in the game: it only gets clearer)
         const Rml::Property from(0.0f, Rml::Unit::NUMBER);
         b->Animate("opacity", Rml::Property(1.0f, Rml::Unit::NUMBER), kMotion, Rml::Tween(Rml::Tween::Cubic, Rml::Tween::Out), 1, false, 0, &from);
     }
+    // An invite come since: answered at once.
+    const std::string id = std::exchange(invite_new_, "");
+    const auto v = client_.view();
+    if (id.empty() || in_room() != FriendsHost::Room::none || std::none_of(v.list.invites.begin(), v.list.invites.end(), [&](const auto& i) { return i.id == id; })) return;
+    view_ = v;
+    set_open(true, true), home(0), go({.page = Page::invite, .id = id});
 }
 
 void FriendsPanel::menu_closed() {
@@ -156,7 +171,29 @@ void FriendsPanel::menu_closed() {
     pointer_down_ = dragging_ = false;
     hold(false);
     doc_->SetClass("menu", false), doc_->SetClass("open", false), doc_->SetClass("gone", true);
-    doc_->Hide();
+    if (in_game_) doc_->SetClass("play", true), dirty_ = true;
+    else doc_->Hide();
+}
+
+void FriendsPanel::in_game(bool shown) {
+    if (!doc_ || shown == in_game_) return;
+    in_game_ = shown, dirty_ = true;
+    if (menu_) return;
+    doc_->SetClass("play", shown);
+    if (shown) doc_->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    else doc_->Hide();
+}
+
+bool FriendsPanel::button_at(float x, float y) const {
+    Rml::Element* b = el("fw");
+    if (!b || !(menu_ || in_game_)) return false;
+    const Rml::Vector2f at = b->GetAbsoluteOffset(Rml::BoxArea::Border);
+    return x >= at.x && y >= at.y && x < at.x + b->GetOffsetWidth() && y < at.y + b->GetOffsetHeight();
+}
+
+void FriendsPanel::point_at_button(bool on, bool touch) {
+    if (Rml::Element* b = el("fw")) b->SetClass("at", on && !touch);
+    if (const Device d = touch ? Device::touch : Device::keys; d != device_) device_ = d, dirty_ = true;
 }
 
 float FriendsPanel::room() const {
@@ -214,7 +251,7 @@ void FriendsPanel::row(const std::string& key, const std::string& cls, const std
     const std::string id = "s" + std::to_string(i);
     rml_ += "<div class=\"row " + cls + "\" id=\"" + id + "\">" + inside;
     for (std::size_t b = 0; b < buttons.size(); ++b) {
-        rml_ += "<div class=\"ib" + std::string(buttons[b].first == "check" ? " yes" : "") + "\" id=\"b" + std::to_string(i) + "_" + std::to_string(b) +
+        rml_ += "<div class=\"ib" + std::string(buttons[b].first == "check" ? " yes" : buttons[b].first == "wait" ? " wait" : "") + "\" id=\"b" + std::to_string(i) + "_" + std::to_string(b) +
                 "\">" + icon(buttons[b].first) + "</div>";
         spots_[i].parts.push_back(std::move(buttons[b].second));
     }
@@ -247,9 +284,13 @@ void FriendsPanel::words(const std::string& text, bool bad) {
     parts_shown_.push_back({id, text});
 }
 
+std::string FriendsPanel::flag(const std::string& country) const {
+    return flags_->count(country) ? "<img class=\"flag\" sprite=\"flag-" + country + "\"/>" : std::string();
+}
+
 void FriendsPanel::who(const std::string& name, int pic, const std::vector<std::string>& lines, const std::string& country) {
     rml_ += "<div class=\"who\">" + face(pic, "big") + "<div class=\"t\"><div class=\"n\"><span id=\"whon\">" + (name.empty() ? "&nbsp;" : escape(name)) + "</span>" +
-            (flags_->count(country) ? "<img class=\"flag\" sprite=\"flag-" + country + "\"/>" : std::string()) + "</div>";
+            flag(country) + "</div>";
     for (const std::string& l : lines) rml_ += "<div class=\"d\">" + escape(l) + "</div>";
     rml_ += "</div></div>";
 }
@@ -360,6 +401,15 @@ void FriendsPanel::tab_friends(const net::FriendsClient::View& v) {
         words(v.state == State::connecting ? "Connecting..." : "No connection. It tries again by itself.");
         if (v.state == State::waiting) act("people", "Try now", [this] { client_.try_now(); });
     }
+    auto friend_of = [&](const std::string& id) {
+        const auto it = std::find_if(l.friends.begin(), l.friends.end(), [&](const auto& f) { return f.id == id; });
+        return it == l.friends.end() ? nullptr : &*it;
+    };
+    if (!l.invites.empty()) section("Invites, " + std::to_string(l.invites.size()));
+    for (const auto& i : l.invites)
+        if (const auto* f = friend_of(i.id))
+            row("i " + i.id, "", face(f->pic) + label(f->shown(), invite_text(i), "", flag(f->country)), [this, id = i.id] { go({.page = Page::invite, .id = id}); },
+                {{"check", [this, id = i.id] { take_invite(id); }}, {"x", [this, id = i.id] { client_.answer_invite(id, false); }}});
     if (!l.requests.empty()) section("Friend requests, " + std::to_string(l.requests.size()));
     for (const auto& q : l.requests)
         row("q " + q.id, "", face(q.pic) + label(q.name, "Wants to be friends"), [this, q] { go({.page = Page::request, .id = q.id, .name = q.name, .pic = q.pic}); },
@@ -380,8 +430,15 @@ void FriendsPanel::tab_friends(const net::FriendsClient::View& v) {
             // (a nickname with their own name after it; two alike with none: the end of their friend codes)
             const bool twin = f->nick.empty() && std::any_of(l.friends.begin(), l.friends.end(), [&](const auto& o) { return &o != f && o.nick.empty() && o.name == f->name; });
             const std::string detail = group ? playing_text(*f) : !online && f->online ? "" : f->seen_known ? last_seen_text(since(f->seen)) : "Offline";
-            row("f " + f->id, group ? "" : "dim", face(f->pic, "", !group) + label(f->shown(), detail, !f->nick.empty() ? f->name : twin ? f->tail : ""),
-                [this, id = f->id] { go({.page = Page::friend_, .id = id}); });
+            // (one round button: what can be done with them now)
+            std::vector<std::pair<std::string, std::function<void()>>> button;
+            const auto what = group ? doable(*f) : Do::nothing;
+            if (what == Do::cancel) button = {{"wait", [this, id = f->id] { ask_in(id); }}};
+            else if (what == Do::join || what == Do::watch) button = {{what == Do::join ? "join" : "watch", [this, id = f->id, what] { busy_ = "join", client_.join(id, what == Do::watch); }}};
+            else if (what == Do::invite) button = {{"plus", [this, id = f->id] { ask_in(id); }}};
+            const std::string no_button = button.empty() ? "<div class=\"noib\"></div>" : ""; // (its place kept: the bars in one column)
+            row("f " + f->id, group ? "" : "dim", face(f->pic, "", !group) + label(f->shown(), detail, !f->nick.empty() ? f->name : twin ? f->tail : "", flag(f->country)) + (group && f->ms >= 0 ? signal_bars_rml(signal_bars(f->ms), ratio_) + no_button : ""),
+                [this, id = f->id] { go({.page = Page::friend_, .id = id}); }, std::move(button));
         }
     }
     if (l.friends.empty()) words("No friends yet.");
@@ -401,6 +458,7 @@ void FriendsPanel::tab_me(const net::FriendsClient::View& v) {
     if (!me.online) words("Friends see when you turned this off.");
     toggle("pin", "Show my country", me.show_country, "show_country");
     toggle("join", "Friends can join my game", me.join, "join");
+    words(me.join ? "Private rooms too. Off: only by invite." : "Only friends you invite.");
     section("Your friend code");
     auto copy = [this, code = me.code] {
         SDL_SetClipboardText(code.c_str());
@@ -423,7 +481,7 @@ void FriendsPanel::no_account(const net::FriendsClient::View& v) {
                 rml_ += "<div class=\"" + std::string(cls) + "\" style=\"decorator: image(face-" + std::to_string(pic) + "-large cover);\"></div>";
             rml_ += "</div><div class=\"wt\" style=\"text-align: center;\">Play with your friends</div>";
         } else centre("people", "Play with your friends", "");
-        for (const auto& [i, t] : {std::pair{"people", "See who is online"}, std::pair{"add-player", "Add them by friend code"}, std::pair{"join", "See what they play"}})
+        for (const auto& [i, t] : {std::pair{"people", "See who is online"}, std::pair{"plus", "Invite them to your game"}, std::pair{"join", "Join or watch theirs"}})
             rml_ += "<div class=\"wl\">" + icon(i) + "<span>" + t + "</span></div>";
         main_button("", "Create account", [this] {
             At at{.page = Page::create};
@@ -459,7 +517,16 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         const bool on = v.state == State::online && f->online;
         std::vector<std::string> lines{on ? playing_text(*f) : v.state != State::online && f->online ? "No connection" : f->seen_known ? last_seen_text(since(f->seen)) : "Offline"};
         lines.push_back(f->nick.empty() ? "Friend code ends in " + f->tail : "Their name: " + f->name);
+        if (on && f->ms >= 0) lines.push_back("About " + std::to_string(f->ms) + " ms from you");
         who(f->shown(), f->pic, lines, f->country);
+        if (on) {
+            const auto what = doable(*f);
+            const bool here = in_room() != FriendsHost::Room::none;
+            if (what == Do::cancel) act("x", "Cancel the invite", [this, id = f->id] { ask_in(id); });
+            if (what == Do::invite) act("plus", here ? "Invite to your room" : "Invite to a game", [this, id = f->id] { ask_in(id); }, here ? "" : ">");
+            if (f->join && can_enter(f->kind)) act("join", "Join their game", [this, id = f->id] { busy_ = "join", client_.join(id, false); });
+            if (f->watch && can_enter(f->kind)) act("watch", "Watch their game", [this, id = f->id] { busy_ = "join", client_.join(id, true); });
+        }
         act("tag", "Nickname", [this, id = f->id, nick = f->nick] { go({.page = Page::nick, .id = id, .text = nick}); }, f->nick.empty() ? "Add" : "Change");
         act("unfriend", "Remove friend", [this, id = f->id] { client_.remove(id); });
         act("ban", "Block", [this, id = f->id] { client_.block(id); });
@@ -473,6 +540,28 @@ void FriendsPanel::page_body(const net::FriendsClient::View& v, At& at) {
         field("Your nickname for them", at.text, "Type a nickname");
         words("Only you see it. Empty: their own name.");
         main_button("", "Save", [this, id = f->id] { busy_ = "nick", client_.nick(id, net::names::clean(pages_.back().text)); });
+        break;
+    }
+    case Page::how: {
+        const auto* f = find(l.friends, at.id);
+        if (!f) return;
+        who("Invite " + f->shown(), f->pic, {l.me.join ? "Opens a private room your friends can join" : "Opens a private room, only by invite"});
+        if (host_.network_play) act("globe", "Network play", [this, id = f->id] { open_for(id, false); });
+        act("cable", "Arcade link", [this, id = f->id] { open_for(id, true); });
+        // (an Arcade link's reach: docs/direct-connect.md)
+        const std::string far = "Arcade link: about " + std::to_string(f->ms) + " ms to them, ";
+        words(f->ms < 0 ? "Arcade link is for friends very close." : f->ms < 10 ? "Arcade link: close enough." : far + (f->ms <= 20 ? "may be slow." : "too far."));
+        break;
+    }
+    case Page::invite: {
+        const auto* f = find(l.friends, at.id);
+        const auto* i = find(l.invites, at.id);
+        if (!f || !i) return;
+        who(f->shown(), f->pic, {i->kind == "direct" ? "Invites you to an Arcade link" : "Invites you to a game", std::to_string(i->taken) + " of " + std::to_string(i->seats) + " players"}, f->country);
+        act("check", "Join", [this, id = at.id] { take_invite(id); });
+        act("x", "Not now", [this, id = at.id] { client_.answer_invite(id, false); });
+        if (const std::string ends = host_.game_ends ? host_.game_ends() : ""; !ends.empty()) words(ends);
+        words("They are not told if you say no.");
         break;
     }
     case Page::request: {
@@ -874,7 +963,7 @@ void FriendsPanel::header() {
     const auto s = view_.state;
     const bool tabs = pages_.empty() && s != State::no_account && s != State::resting && s != State::turned_off;
     static const std::string kTitles[] = {"", "Nickname", "Report player", "", "Account", "Recovery code", "Recovery code", "Recovery code", "Add friend", "Friend code",
-                                          "Add friend", "Request sent", "Other devices", "Remove account", "Delete account", "Blocked players", "Name and picture", "Create account",
+                                          "Add friend", "Request sent", "Other devices", "Invite", "Invite", "Remove account", "Delete account", "Blocked players", "Name and picture", "Create account",
                                           "Account ready", "Name", "Unsaved changes", "Discord", "Discord", "Log in", "Log in"};
     const bool made = !pages_.empty() && pages_.back().page == Page::made;
     std::string id = tabs ? "tabs" : pages_.empty() ? "none" : "page" + std::to_string(static_cast<int>(pages_.back().page));
@@ -924,8 +1013,9 @@ void FriendsPanel::build() {
     if (view_.known)
         for (std::size_t i = 0; i < pages_.size(); ++i) {
             const At& p = pages_[i];
-            const bool about_friend = p.page == Page::friend_ || p.page == Page::nick;
+            const bool about_friend = p.page == Page::friend_ || p.page == Page::nick || p.page == Page::how;
             if ((about_friend && !listed(view_.list.friends, p.id)) || (p.page == Page::request && !listed(view_.list.requests, p.id)) ||
+                (p.page == Page::invite && !listed(view_.list.invites, p.id)) ||
                 (p.page == Page::sent && !listed(view_.list.sent, p.id))) {
                 pages_.resize(i);
                 break;
@@ -952,9 +1042,12 @@ void FriendsPanel::build() {
     parts_shown_.clear(), spots_.clear();
     body(view_);
     if (!had.empty() && !busy_.empty() && had.starts_with("main ")) chosen_ = static_cast<int>(spots_.size()) - 1;
-    else if (!had.empty())
-        for (std::size_t i = 0; i < spots_.size(); ++i)
-            if (spots_[i].key == had) chosen_ = static_cast<int>(i);
+    else if (!had.empty()) {
+        const auto at = std::find_if(spots_.begin(), spots_.end(), [&](const Spot& s) { return s.key == had; });
+        if (at != spots_.end()) chosen_ = static_cast<int>(at - spots_.begin());
+        // (a friend's page, "Watch their game" gone as they quit: up to the first row, never down onto "Remove friend")
+        else if (!pages_.empty() && pages_.back().page == Page::friend_) chosen_ = 0;
+    }
     chosen_ = std::clamp(chosen_, 0, std::max(0, static_cast<int>(spots_.size()) - 1));
 
     header();
@@ -1045,11 +1138,12 @@ void FriendsPanel::update(float width, float height) {
         head_id_.clear(), dirty_ = true; // (the tabs' line measured again)
     }
     news();
-    if (!menu_) return;
+    if (!menu_ && !in_game_) return;
     if (!open_ && now > gone_at_) doc_->SetClass("gone", true);
     if (const bool up = open_ && SDL_ScreenKeyboardShown(window_); up != keyboard_up_) keyboard_up_ = up, doc_->SetClass("keys", up);
     if (client_.version() != seen_version_) seen_version_ = client_.version(), view_ = client_.view(), dirty_ = true;
     if (now - built_at_ > std::chrono::seconds(20)) dirty_ = true; // ("5 min ago")
+    if (const auto r = in_room(); r != room_was_) room_was_ = r, dirty_ = true;
     if (!moving_.empty() && now > moving_until_) {
         for (const std::string& m : moving_)
             if (Rml::Element* e = el(m)) e->RemoveProperty("top"), e->RemoveProperty("left"), e->RemoveProperty("opacity");
@@ -1061,9 +1155,11 @@ void FriendsPanel::update(float width, float height) {
         // The button: how many friends are online, a red number for the requests waiting, its key.
         const bool in = view_.state == State::online;
         const auto on = std::count_if(view_.list.friends.begin(), view_.list.friends.end(), [](const auto& f) { return f.online; });
+        const std::size_t waiting = view_.list.requests.size() + view_.list.invites.size();
+        const std::string key = menu_ ? (device_ == Device::pad ? "X" : SDL_GetScancodeName(list_key())) : host_.game_key ? host_.game_key() : "";
         const std::string b = icon("people") + (in ? "<span>" + std::to_string(on) + "</span>" : "") +
-                              (in && !view_.list.requests.empty() ? "<span class=\"bdg\">" + std::to_string(view_.list.requests.size()) + "</span>" : "") +
-                              "<span class=\"kc\">" + (device_ == Device::pad ? "X" : "F") + "</span>";
+                              (in && waiting ? "<span class=\"bdg\">" + std::to_string(waiting) + "</span>" : "") +
+                              (key.empty() ? "" : "<span class=\"kc\">" + escape(key) + "</span>");
         if (b != button_rml_) button_rml_ = b, el("fw")->SetInnerRML(b);
         if (open_) build();
     }
@@ -1084,8 +1180,18 @@ void FriendsPanel::update(float width, float height) {
 
 void FriendsPanel::news() {
     while (const auto a = client_.next_answer()) answer(*a);
-    while (const auto n = client_.next_notice())
-        host_.say(upper(n->name) + (n->kind == net::FriendsList::Notice::Kind::new_friend ? " IS YOUR FRIEND NOW" : " WANTS TO BE YOUR FRIEND"));
+    while (const auto n = client_.next_notice()) {
+        using Kind = net::FriendsList::Notice::Kind;
+        if (n->kind == Kind::invite && !menu_) invite_new_ = n->id;
+        const std::string key = host_.game_key ? upper(host_.game_key()) : "";
+        host_.say(upper(n->name) + (n->kind == Kind::new_friend ? " IS YOUR FRIEND NOW" : n->kind == Kind::request ? " WANTS TO BE YOUR FRIEND" : menu_ ? " INVITES YOU TO A GAME" : key.empty() ? " INVITES YOU: OPEN THE MENU" : " INVITES YOU: PRESS " + key + " OR OPEN THE MENU"));
+    }
+    // The friend a room was opened for, asked in once friends can come in.
+    if (!invite_next_.empty()) {
+        const std::string code = host_.room_code ? host_.room_code() : "";
+        if (!code.empty()) client_.invite(std::exchange(invite_next_, "")), dirty_ = true;
+        else if (in_room() == FriendsHost::Room::none || Clock::now() > invite_next_until_) invite_next_.clear(), dirty_ = true;
+    }
     // A login with Discord: its page opened as it comes; stopped once the player has left its pages.
     if (const auto v = client_.version(); v != news_version_) {
         news_version_ = v;
@@ -1114,6 +1220,15 @@ std::string FriendsPanel::error_text(const net::FriendsClient::Answer& a) const 
     if (w == "full") return a.to == "ask" ? "20 requests are waiting already." : "The list is full.";
     if (w == "who") return "That player is gone.";
     if (w == "nologin") return "Set up a login first, in Account.";
+    if (w == "gone") return "You can't join them now.";
+    if (w == "room") return "Your room isn't ready yet. Try again.";
+    if (w == "seats") return a.to == "invite" ? "Your room is full." : "That room is full.";
+    if (w == "started") return "That game has started.";
+    if (w == "away") return "They are not online now.";
+    if (w == "in") return "They are in your room.";
+    if (w == "invited") return "They have not answered yet.";
+    if (w == "many") return "8 invites are waiting already.";
+    if (w == "ended" && a.to == "answer") return "That invite is over.";
     if (w == "taken") return "That Discord is another account's.";
     if (w == "later") return "Discord login is not on yet.";
     if (w == "cancelled") return "Discord login cancelled.";
@@ -1156,7 +1271,12 @@ void FriendsPanel::answer(const net::FriendsClient::Answer& a) {
         }
         return;
     }
-    if (a.to == "create") pages_ = {At{.page = Page::made}}, tab_ = 0;
+    if (!a.kind.empty()) { // (a room's way in: its page shows how it goes)
+        home(0), set_open(false, false);
+        return host_.enter(a.code, a.kind, a.watch);
+    }
+    if (a.to == "invite") host_.say("INVITE SENT");
+    else if (a.to == "create") pages_ = {At{.page = Page::made}}, tab_ = 0;
     else if (a.to == "enter" || a.to == "back") home(0), host_.say("LOGGED IN" + (view_.list.me.name.empty() ? std::string() : " AS " + upper(view_.list.me.name)));
     else if (a.to == "unlink") host_.say("DISCORD UNLINKED"), on(Page::linked) ? back() : void();
     else if (a.to == "leave") home(0), host_.say("LOGGED OUT");
@@ -1309,7 +1429,7 @@ void FriendsPanel::across(int d) {
         do cell_ = (cell_ + d + n) % n;
         while (s.empty[static_cast<std::size_t>(cell_)]);
         show_chosen(false);
-    } else if (d < 0) focus(false);
+    } else if (d < 0 && !alone_) focus(false); // (alone over the game: no menu page to go to)
 }
 
 void FriendsPanel::press_chosen() {
@@ -1366,6 +1486,46 @@ void FriendsPanel::place_text_input() {
     SDL_SetTextInputArea(window_, &r, 0);
 }
 
+// ---- Rooms ----
+
+// What a friend's round button does now. In a room, no other can be joined: only asking them in is left.
+FriendsPanel::Do FriendsPanel::doable(const net::FriendsList::Friend& f) const {
+    if (f.invited || f.id == invite_next_) return Do::cancel;
+    if (can_enter(f.kind) && (f.join || f.watch)) return f.join ? Do::join : Do::watch;
+    const bool in_one = f.kind == "room" || f.kind == "direct";
+    return !in_one && in_room() != FriendsHost::Room::closed && host_.open_room ? Do::invite : Do::nothing;
+}
+
+void FriendsPanel::ask_in(const std::string& id) {
+    const auto f = std::find_if(view_.list.friends.begin(), view_.list.friends.end(), [&](const auto& x) { return x.id == id; });
+    if (f == view_.list.friends.end()) return;
+    dirty_ = true;
+    if (id == invite_next_) return invite_next_.clear();
+    if (f->invited) return client_.uninvite(id);
+    if (in_room() == FriendsHost::Room::none) return go({.page = Page::how, .id = id});
+    client_.invite(id);
+}
+
+void FriendsPanel::open_for(const std::string& id, bool arcade) {
+    if (in_room() != FriendsHost::Room::none) return home(0), client_.invite(id); // (in one meanwhile)
+    invite_next_ = id, invite_next_until_ = Clock::now() + std::chrono::seconds(60);
+    host_.open_room(arcade); // (the menu goes to its page, beside the list)
+    home(0);
+}
+
+void FriendsPanel::take_invite(const std::string& id) {
+    if (busy_ == "answer") return; // (pressed twice)
+    if (in_room() != FriendsHost::Room::none) return host_.say("LEAVE YOUR ROOM FIRST");
+    const auto i = std::find_if(view_.list.invites.begin(), view_.list.invites.end(), [&](const auto& x) { return x.id == id; });
+    if (i != view_.list.invites.end() && !can_enter(i->kind)) return host_.say("ONLY ARCADE LINK HERE, FOR NOW");
+    busy_ = "answer", client_.answer_invite(id, true);
+}
+
+void FriendsPanel::show_friends() {
+    if (open_ && ask_first(Leave::page)) return focus(true);
+    set_open(true, true), home(0);
+}
+
 void FriendsPanel::change_name() {
     if (open_ && ((!pages_.empty() && pages_.back().page == Page::rename) || ask_first(Leave::page))) return focus(true); // (there already, or something unsaved)
     set_open(true, true);
@@ -1410,6 +1570,11 @@ void FriendsPanel::paste() {
 
 // ---- Events ----
 
+SDL_Scancode FriendsPanel::list_key() const {
+    const int k = host_.hotkey ? host_.hotkey() : 0;
+    return k > 0 ? static_cast<SDL_Scancode>(k) : SDL_SCANCODE_F;
+}
+
 bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
     const bool letters = !pages_.empty() && pages_.back().page == Page::letters;
     const bool typing = on_field() || letters || typing_code();
@@ -1419,6 +1584,11 @@ bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
         if ((k.mod & SDL_KMOD_CTRL) && k.key == SDLK_V) return paste(), true;
         // (a code: from the keys themselves, unless the system's text input types it)
         if (typing_code() && !wants_text() && !(k.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) && k.key > 32 && k.key < 127) return type(std::string(1, static_cast<char>(k.key))), true;
+    }
+    const SDL_Scancode list = list_key();
+    if (k.scancode == list && (!typing || (list >= SDL_SCANCODE_F1 && list <= SDL_SCANCODE_F12))) {
+        if (!k.repeat) close();
+        return true;
     }
     switch (k.scancode) {
     case SDL_SCANCODE_UP: move(-1); break;
@@ -1441,9 +1611,6 @@ bool FriendsPanel::key(const SDL_KeyboardEvent& k) {
     case SDL_SCANCODE_Q:
     case SDL_SCANCODE_E:
         if (!k.repeat && !typing) next_tab(k.scancode == SDL_SCANCODE_Q ? -1 : +1);
-        break;
-    case SDL_SCANCODE_F:
-        if (!k.repeat && !typing) close();
         break;
     default: break;
     }
@@ -1527,7 +1694,7 @@ bool FriendsPanel::event(const SDL_Event& e, bool page_types, bool right_free) {
     case SDL_EVENT_KEY_DOWN:
         from(Device::keys), moved_ = false;
         if (focused()) return key(e.key);
-        if (e.key.scancode == SDL_SCANCODE_F && !e.key.repeat && !page_types && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) return set_open(true, true), true;
+        if (e.key.scancode == list_key() && !e.key.repeat && !page_types && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) return set_open(true, true), true;
         if (e.key.scancode == SDL_SCANCODE_RIGHT && open_ && right_free) return focus(true), true;
         return false;
     case SDL_EVENT_KEY_UP:
